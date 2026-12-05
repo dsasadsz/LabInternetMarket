@@ -1,0 +1,55 @@
+const router = require('express').Router();
+const { Customer, Profile, Review, Coupon } = require('../db/sequelize');
+const Product = require('../models/product');
+const { AppError, wrap } = require('../errors');
+const { adminOnly, intId } = require('../middleware');
+
+// Пустые строки из форм сохраняются как null, чтобы не срабатывали валидаторы формата
+const blank = (v) => (v === '' || v === undefined ? null : v);
+
+// Покупатели вместе с профилем, отзывами и купонами
+router.get('/customers', wrap(async (req, res) => {
+  res.json(await Customer.findAll({ include: [Profile, Review, Coupon], order: [['id', 'DESC']] }));
+}));
+
+// Покупатель создается вместе с профилем
+router.post('/customers', wrap(async (req, res) => {
+  const { name, email, phone, address } = req.body;
+  res.status(201).json(await Customer.create({ name, email, profile: { phone: blank(phone), address: blank(address) } }, { include: Profile }));
+}));
+
+// Удаление каскадно удаляет профиль и отзывы
+router.delete('/customers/:id', adminOnly, wrap(async (req, res) => {
+  const count = await Customer.destroy({ where: { id: intId(req.params.id) } });
+  if (!count) throw new AppError(404, 'nf.customer');
+  res.status(204).end();
+}));
+
+// Отзыв принадлежит покупателю; существование товара проверяется в MongoDB
+router.post('/reviews', wrap(async (req, res) => {
+  const { customerId, productId, rating, text } = req.body;
+  const customer = await Customer.findByPk(intId(customerId));
+  if (!customer) throw new AppError(404, 'nf.customer');
+  if (!(await Product.exists({ _id: productId }))) throw new AppError(404, 'nf.product');
+  res.status(201).json(await customer.createReview({ productId, rating, text }));
+}));
+
+router.get('/coupons', wrap(async (req, res) => res.json(await Coupon.findAll())));
+
+router.post('/coupons', adminOnly, wrap(async (req, res) => {
+  const { code, discount } = req.body;
+  res.status(201).json(await Coupon.create({ code, discount }));
+}));
+
+// Выдача купона покупателю
+router.post('/customers/:id/coupons', wrap(async (req, res) => {
+  const customer = await Customer.findByPk(intId(req.params.id));
+  if (!customer) throw new AppError(404, 'nf.customer');
+  const coupon = await Coupon.findOne({ where: { code: req.body.code || '' } });
+  if (!coupon) throw new AppError(404, 'nf.coupon');
+  if (await customer.hasCoupon(coupon)) throw new AppError(409, 'conflict.coupon');
+  await customer.addCoupon(coupon);
+  res.status(201).json(coupon);
+}));
+
+module.exports = router;

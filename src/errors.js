@@ -1,0 +1,13 @@
+// Бизнес-ошибка с HTTP-кодом; message это ключ из src/messages.js
+class AppError extends Error {
+  constructor(status, message, details) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+// Передает ошибки async-обработчиков в общий обработчик ошибок
+const wrap = (fn) => (req, res, next) => fn(req, res, next).catch(next);
+
+module.exports = { AppError, wrap };

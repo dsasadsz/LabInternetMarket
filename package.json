@@ -1,0 +1,23 @@
+{
+  "name": "shop-lab",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "node server.js",
+    "mongo:native": "node src/db/mongo-native.js",
+    "test:api": "node scripts/test-api.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "mongodb": "^6.8.0",
+    "mongoose": "^8.5.0",
+    "mysql2": "^3.11.0",
+    "sequelize": "^6.37.3",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "description": "Учебный интернет-магазин: Node.js, Express, MongoDB, MySQL, Sequelize, JWT",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  }
+}

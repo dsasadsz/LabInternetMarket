@@ -1,0 +1,32 @@
+flowchart LR
+  subgraph Client["Browser"]
+    UI["Single page UI<br/>public/index.html, js, css"]
+    PM["Postman / test-api.js"]
+  end
+
+  subgraph Server["Node.js + Express (server.js)"]
+    direction TB
+    MW["Middleware<br/>language, rate limiter, auth, authorize"]
+    R1["routes/auth.js<br/>register, login, profile"]
+    R2["routes/products.js<br/>routes/native-products.js"]
+    R3["routes/orders.js"]
+    R4["routes/customers.js<br/>customers, reviews, coupons"]
+    EH["Error handler<br/>AppError, messages kk/ru/en"]
+  end
+
+  subgraph Data["Data layer"]
+    M[("MongoDB<br/>products, native_products")]
+    S[("MySQL shop_seq<br/>users, customers, profiles,<br/>reviews, coupons")]
+    Q[("MySQL shop_mysql<br/>orders")]
+  end
+
+  UI -- "HTTP JSON + JWT" --> MW
+  PM -- "HTTP JSON + JWT" --> MW
+  MW --> R1 & R2 & R3 & R4
+  R1 -- "Sequelize" --> S
+  R2 -- "Mongoose / mongodb driver" --> M
+  R3 -- "mysql2 pool" --> Q
+  R3 -- "stock check and update" --> M
+  R4 -- "Sequelize" --> S
+  R4 -- "product existence check" --> M
+  R1 & R2 & R3 & R4 -.-> EH

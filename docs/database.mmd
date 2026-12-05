@@ -1,0 +1,61 @@
+erDiagram
+  USER {
+    int id PK
+    string name
+    string email UK
+    string password "bcrypt hash"
+    enum role "admin, customer"
+  }
+  CUSTOMER {
+    int id PK
+    string name
+    string email UK
+  }
+  PROFILE {
+    int id PK
+    int customerId FK
+    string phone
+    string address
+  }
+  REVIEW {
+    int id PK
+    int customerId FK
+    string productId "MongoDB ObjectId"
+    int rating "1 to 5"
+    string text
+  }
+  COUPON {
+    int id PK
+    string code UK
+    int discount "1 to 90"
+  }
+  CUSTOMER_COUPONS {
+    int customerId FK
+    int couponId FK
+  }
+  ORDER {
+    int id PK
+    int user_id "user id from JWT"
+    string product_id "MongoDB ObjectId"
+    string customer
+    int quantity
+    decimal total
+    enum status "new, paid, shipped"
+    timestamp created_at
+  }
+  PRODUCT {
+    ObjectId _id PK
+    string name
+    number price
+    number stock
+    string category "phones, laptops, accessories"
+    date createdAt
+  }
+
+  CUSTOMER ||--o| PROFILE : "has one"
+  CUSTOMER ||--o{ REVIEW : "has many"
+  CUSTOMER ||--o{ CUSTOMER_COUPONS : "has"
+  COUPON ||--o{ CUSTOMER_COUPONS : "has"
+  USER ||--o{ ORDER : "places"
+  PRODUCT ||--o{ ORDER : "ordered in"
+  PRODUCT ||--o{ REVIEW : "reviewed in"
