@@ -12,3 +12,4 @@ services:
 volumes:
   mongo-data:
   mysql-data:
+  uploads-data:

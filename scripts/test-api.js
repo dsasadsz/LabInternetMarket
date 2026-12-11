@@ -48,7 +48,7 @@ async function call(method, path, body, token) {
   r = await call('DELETE', '/products/' + id, null, adminToken);
   check('9. Admin удаляет товар', r.status, [200, 204]);
 
-  r = await call('GET', '/profile', null, 'это.не.токен');
+  r = await call('GET', '/profile', null, 'not.a.token');
   check('10. Недействительный JWT', r.status, [401]);
 
   results.forEach((x) => console.log(`${x.ok ? 'OK  ' : 'FAIL'} ${x.name}: получено ${x.got}, ожидалось ${x.expected.join(' или ')}`));

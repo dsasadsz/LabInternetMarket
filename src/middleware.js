@@ -1,25 +1,62 @@
 const jwt = require('jsonwebtoken');
+const { rateLimit } = require('express-rate-limit');
 const { AppError } = require('./errors');
-const { detectLanguage } = require('./messages');
+const { detectLanguage, languageFromCookie } = require('./messages');
+const { User } = require('./db/sequelize');
 
 const SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 
-// Определяет язык ответа по заголовку Accept-Language
+// Определяет язык: сначала cookie lang (выбор в интерфейсе), иначе Accept-Language
 const language = (req, res, next) => {
-  req.lang = detectLanguage(req.get('Accept-Language'));
+  req.lang = languageFromCookie(req.get('Cookie')) || detectLanguage(req.get('Accept-Language'));
   next();
 };
 
-// Проверяет JWT из заголовка Authorization и сохраняет данные пользователя в req.user
-const auth = (req, res, next) => {
-  const [type, token] = (req.get('Authorization') || '').split(' ');
-  if (type !== 'Bearer' || !token) throw new AppError(401, 'auth.header');
+// Кеш claims пользователя: роль и блокировка берутся из базы, а не только из токена
+const claimsCache = new Map();
+const CLAIMS_TTL_MS = 30000;
+const SEEN_TTL_MS = 60000;
+
+function clearUserCache(id) {
+  if (id === undefined) claimsCache.clear();
+  else claimsCache.delete(id);
+}
+
+// Проверяет JWT, затем подставляет актуальные роль и блокировку из базы; заблокированным отвечает 403
+const auth = async (req, res, next) => {
   try {
-    req.user = jwt.verify(token, SECRET);
+    const [type, token] = (req.get('Authorization') || '').split(' ');
+    if (type !== 'Bearer' || !token) throw new AppError(401, 'auth.header');
+    let claims;
+    try {
+      claims = jwt.verify(token, SECRET);
+    } catch (e) {
+      throw new AppError(401, 'auth.token');
+    }
+
+    let cached = claimsCache.get(claims.id);
+    if (!cached || Date.now() - cached.at >= CLAIMS_TTL_MS) {
+      const user = await User.findByPk(claims.id, {
+        attributes: ['id', 'name', 'email', 'role', 'avatarUrl', 'provider', 'showPurchases', 'isBlocked', 'lastSeenAt']
+      });
+      if (!user) throw new AppError(401, 'auth.token');
+      cached = { at: Date.now(), user: user.toJSON() };
+      claimsCache.set(claims.id, cached);
+    }
+
+    if (cached.user.isBlocked) throw new AppError(403, 'auth.blocked');
+    req.user = { ...claims, ...cached.user };
+
+    // lastSeenAt обновляем не чаще раза в минуту на пользователя
+    const lastSeen = cached.user.lastSeenAt ? new Date(cached.user.lastSeenAt).getTime() : 0;
+    if (Date.now() - lastSeen > SEEN_TTL_MS) {
+      cached.user.lastSeenAt = new Date();
+      User.update({ lastSeenAt: cached.user.lastSeenAt }, { where: { id: claims.id } }).catch(() => {});
+    }
+    next();
   } catch (e) {
-    throw new AppError(401, 'auth.token');
+    next(e);
   }
-  next();
 };
 
 // Пропускает только пользователей с указанными ролями, иначе 403
@@ -31,22 +68,15 @@ const authorize = (...roles) => (req, res, next) => {
 // Маршрут только для администратора
 const adminOnly = [auth, authorize('admin')];
 
-// Ограничение числа запросов с одного IP за период, иначе 429
-const hits = new Map();
-const limiter = (max, ms) => (req, res, next) => {
-  const now = Date.now();
-  const list = (hits.get(req.ip) || []).filter((t) => now - t < ms);
-  if (list.length >= max) throw new AppError(429, 'http.429');
-  list.push(now);
-  hits.set(req.ip, list);
-  next();
-};
-
-// Периодически удаляет устаревшие записи лимитера
-setInterval(() => {
-  const now = Date.now();
-  for (const [ip, list] of hits) if (!list.some((t) => now - t < 60000)) hits.delete(ip);
-}, 60000).unref();
+// Создает ограничитель частоты запросов; при превышении отдает бизнес-ошибку 429. В тестовом режиме не применяется, чтобы test:api не упирался в лимит
+const createLimiter = ({ windowMs, max }) => rateLimit({
+  windowMs,
+  max,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: () => process.env.NODE_ENV === 'test',
+  handler: (req, res, next) => next(new AppError(429, 'http.429'))
+});
 
 // Проверяет, что id является положительным целым числом
 const intId = (value) => {
@@ -55,4 +85,4 @@ const intId = (value) => {
   return id;
 };
 
-module.exports = { SECRET, language, auth, authorize, adminOnly, limiter, intId };
+module.exports = { SECRET, language, auth, authorize, adminOnly, createLimiter, intId, clearUserCache };

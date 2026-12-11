@@ -1,28 +1,38 @@
+# Техномаркет
 
- интернет-магазин электроники на Node.js и Express. Каталог товаров хранится в MongoDB, заказы в MySQL, покупатели, отзывы, купоны и пользователи в MySQL через Sequelize. Доступ к API защищен JWT и разделен по ролям admin и customer.
+Учебный интернет-магазин электроники на Node.js и Express. Каталог товаров хранится в MongoDB, корзина и заказы в MySQL, покупатели, отзывы, купоны, пользователи, сообщения поддержки и аудит в MySQL через Sequelize и mysql2. Фотографии товаров и аватары хранятся файлами в каталоге `uploads` после обработки sharp. Доступ к API защищен JWT и разделен по ролям admin, customer и seller.
 
 ## Стек
-Node.js, Express, MongoDB (драйвер mongodb и Mongoose), MySQL (mysql2), Sequelize, bcryptjs, jsonwebtoken.
+Node.js, Express, MongoDB (драйвер mongodb и Mongoose), MySQL (mysql2), Sequelize, bcryptjs, jsonwebtoken, helmet, cors, express-rate-limit, multer, sharp.
 
 ## Запуск
-1.  базы данных: `docker compose up -d`
+1. Запустите базы данных: `docker compose up -d` (или локально MongoDB на порту 27017 и MySQL с пользователем root без пароля).
 2. Установите зависимости: `npm install`.
-3. Запустите сервер: `npm start`,  http://localhost:3000.
+3. Запустите сервер: `npm start`, сайт откроется на http://localhost:3000.
+4. Каталог при первом запуске заполняется демонстрационными товарами.
+5. Проверки при работающем сервере: `npm run test:api` (сценарии лабораторной 9), `npm run test:features` (расширенные сценарии), `npm run check:i18n` (ключи словарей интерфейса).
 
-Переменные окружения описаны в `.env.example`. Администратор создается при запуске: `admin@shop.kz` / `Admin123!`.
+Переменные окружения описаны в `.env.example`. Администратор создается при запуске: `admin@shop.kz` / `Admin123!`. Демо-вход через соцсети и по телефону включен вне production, если не задано иное переменной `DEMO_SOCIAL`; в production он выключен, пока не подключен настоящий провайдер (точка расширения: `src/auth/providers/`).
 
 ## Структура
 ```
 server.js            точка входа, подключение маршрутов и обработчик ошибок
 src/db/              подключения к MongoDB, MySQL и Sequelize
 src/models/          модель товара (Mongoose)
-src/routes/          маршруты API
+src/routes/          маршруты API: auth и me, products, native-products, orders и checkout, cart, customers, support, admin
+src/services/        accounts (создание аккаунтов), ratings (групповые рейтинги SQL), audit (журнал действий)
+src/auth/providers/  реестр провайдеров входа для демо-режима и будущего OAuth
+src/views/           HTML-страницы ошибок сервера
 src/middleware.js    аутентификация, авторизация, лимит запросов
+src/upload.js        загрузка изображений: multer, проверка магических байтов, sharp в webp
 src/errors.js        класс бизнес-ошибки
 src/messages.js      тексты ошибок
 public/              клиентская часть
+uploads/             загруженные аватары и фотографии товаров (создается при работе, в git не хранится)
 scripts/test-api.js  автоматические тесты лабораторной 9
-docs/                диаграммы Mermaid
+scripts/test-features.js расширенные автоматические сценарии
+scripts/check-i18n.js проверка ключей словарей интерфейса
+docs/                диаграммы Mermaid, коллекция Postman
 ```
 
 Диаграммы: [база данных](docs/database.mmd), [архитектура](docs/architecture.mmd).
@@ -42,16 +52,16 @@ docs/                диаграммы Mermaid
 | 6.9 CRUD в Mongoose | `src/routes/products.js` |
 | 6.10 Express и Mongoose | `src/routes/products.js`, подключение в `server.js` |
 | 7.1 Подключение к MySQL | `src/db/mysql.js` (`init`, `createConnection`) |
-| 7.2 Выполнение запросов | `src/db/mysql.js` (создание таблицы `orders`) |
+| 7.2 Выполнение запросов | `src/db/mysql.js` (создание таблиц `orders`, `order_items`, `cart_items`, `audit_log`) |
 | 7.3 Promise API | `mysql2/promise` в `src/db/mysql.js` и `src/routes/orders.js` |
 | 7.4 Основные операции с данными | `src/routes/orders.js` (SELECT, INSERT, UPDATE, DELETE) |
 | 7.5 Пулы подключений | `src/db/mysql.js` (`createPool`) |
 | 7.6 MySQL и Express | `src/routes/orders.js` |
 | 8.1 Подключение к базе данных | `src/db/sequelize.js` |
-| 8.2 Определение моделей | `src/db/sequelize.js` (Customer, Profile, Review, Coupon, User) |
+| 8.2 Определение моделей | `src/db/sequelize.js` (Customer, Profile, Review, Coupon, User, SupportMessage) |
 | 8.3 Запросы к базе данных | `src/routes/customers.js` (`findAll`, `create`, `destroy`) |
 | 8.4 Sequelize и Express | `src/routes/customers.js` |
-| 8.5 Связь один-ко-многим | покупатель и отзывы: `src/db/sequelize.js`, `POST /api/reviews` |
+| 8.5 Связь один-ко-многим | покупатель и отзывы: `src/db/sequelize.js`, `POST /api/products/:id/reviews`, `POST /api/reviews` (только admin) |
 | 8.6 Связь один-к-одному | покупатель и профиль: `src/db/sequelize.js`, `POST /api/customers` |
 | 8.7 Связь многие-ко-многим | покупатели и купоны: `src/db/sequelize.js`, `POST /api/customers/:id/coupons` |
 
@@ -73,7 +83,8 @@ docs/                диаграммы Mermaid
 | 404 | не найден товар, заказ, покупатель, купон или маршрут |
 | 409 | повторный email, нехватка товара на складе, повторная выдача купона, смена статуса отправленного заказа |
 | 422 | ошибки валидации моделей и заказов |
-| 429 | лимит запросов, `limiter` в `src/middleware.js` |
+| 413 | тело запроса больше 100kb или файл больше лимита загрузки (`express.json`, `src/upload.js`) |
+| 429 | лимит запросов, `createLimiter` (express-rate-limit) в `src/middleware.js` |
 | 500 | необработанные ошибки, общий обработчик в `server.js` |
 | 503 | база данных недоступна, общий обработчик в `server.js` |
 
@@ -84,9 +95,9 @@ docs/                диаграммы Mermaid
 | Требование | Где выполнено |
 |---|---|
 | `POST /api/register`: проверка полей, уникальность email, хэш bcrypt | `src/routes/auth.js` |
-| Роль при регистрации всегда customer, admin создается на сервере | `src/routes/auth.js` (`seedAdmin`), `server.js` |
+| Роль при регистрации customer или seller, admin через API создать нельзя, admin создается на сервере | `src/routes/auth.js` (`seedAdmin`), `server.js` |
 | `POST /api/login`: проверка пароля, JWT, 401 при ошибке | `src/routes/auth.js` |
-| Authentication middleware: токен из `Authorization`, `req.user`, 401 | `src/middleware.js` (`auth`) |
+| Authentication middleware: токен из `Authorization`, `req.user`, роль и блокировка из базы, 401/403 | `src/middleware.js` (`auth`) |
 | Authorization middleware: проверка роли, 403 | `src/middleware.js` (`authorize`, `adminOnly`) |
 | Модель пользователя | `src/db/sequelize.js` (`User`) |
 | Тест-сценарии | `scripts/test-api.js`, запуск: `npm run test:api` при работающем сервере |
@@ -96,11 +107,39 @@ docs/                диаграммы Mermaid
 | Метод | Маршрут | Доступ |
 |---|---|---|
 | POST | /api/register, /api/login | все |
-| GET | /api/products | все |
-| GET | /api/profile | после входа |
-| POST, PUT, DELETE | /api/products | только admin |
+| POST | /api/auth/social, /api/auth/phone/request, /api/auth/phone/verify | все, только в демо-режиме |
+| GET | /api/auth/providers, /api/products, /api/products/:id, /api/products/:id/reviews, /api/users/:id/public, /api/native/products | все |
+| GET | /api/profile, /api/me | после входа |
+| PATCH, PUT | /api/me, /api/me/profile | после входа |
+| POST, DELETE | /api/me/avatar | после входа |
+| POST, PUT, DELETE | /api/products, /api/products/:id | seller (свои товары) или admin |
+| GET | /api/my/products, /api/my/sales | seller или admin |
+| POST | /api/products/:id/reviews | после входа, только купивший товар |
+| DELETE | /api/reviews/:id | автор отзыва или admin |
+| GET, PUT, DELETE | /api/cart, /api/cart/items/:productId | после входа |
+| POST | /api/checkout | после входа, с заполненным профилем доставки |
 | GET, POST | /api/orders | после входа, покупатель видит только свои заказы |
+| GET | /api/orders/:id | после входа, владелец или admin |
 | PUT, DELETE | /api/orders/:id | только admin |
-| GET, POST | /api/customers, /api/reviews, /api/coupons | после входа |
+| GET, POST | /api/customers, /api/coupons, POST /api/reviews | после входа; POST /api/reviews только admin |
 | DELETE | /api/customers/:id | только admin |
 | POST | /api/coupons | только admin |
+| GET, POST | /api/support/messages | после входа, только свой тред |
+| GET, PATCH | /api/admin/users, /api/admin/users/:id | только admin |
+| GET | /api/admin/orders, /api/admin/products, /api/admin/stats, /api/admin/audit | только admin |
+| GET, POST | /api/admin/support/threads, /api/admin/support/threads/:userId/messages | только admin |
+
+## Переменные окружения
+
+| Переменная | Назначение | Значение по умолчанию |
+|---|---|---|
+| `PORT` | порт HTTP-сервера | `3000` |
+| `NODE_ENV` | режим работы; вне production Sequelize синхронизируется с alter, лимитеры отключены в режиме `test` | `development` |
+| `CORS_ORIGIN` | разрешенные CORS-источники через запятую; пусто значит только same-origin | пусто |
+| `TRUST_PROXY` | доверять заголовкам прокси: `true`, `false`, число переходов или подсети | `false` |
+| `MONGO_URL` | строка подключения MongoDB | `mongodb://127.0.0.1:27017/shop` |
+| `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD` | параметры подключения MySQL | `127.0.0.1`, `root`, пусто |
+| `JWT_SECRET` | секрет подписи JWT | `change-me` в примере, в реальном окружении обязательно свой |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | учетная запись администратора, создаваемая при запуске | `admin@shop.kz`, `Admin123!` |
+| `DEMO_SOCIAL` | демо-вход через соцсети и телефон: `true` или `false`; пусто значит включен вне production | пусто |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | необязательная точка расширения OAuth для Google; oauth-поток не реализован | пусто |

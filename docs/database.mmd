@@ -2,27 +2,39 @@ erDiagram
   USER {
     int id PK
     string name
-    string email UK
-    string password "bcrypt hash"
-    enum role "admin, customer"
+    string email "unique, nullable"
+    string password "bcrypt hash, nullable for social and phone"
+    enum role "admin, customer, seller"
+    string avatarUrl
+    enum provider "local, google, vk, facebook, yandex, mailru, apple, phone"
+    string providerId
+    string phone "unique, nullable, E.164"
+    boolean showPurchases
+    boolean isBlocked
+    timestamp lastSeenAt
+    timestamp createdAt
   }
   CUSTOMER {
     int id PK
+    int userId FK "unique, nullable for legacy rows"
     string name
-    string email UK
+    string email "unique when present"
   }
   PROFILE {
     int id PK
     int customerId FK
-    string phone
+    string phone "delivery contact"
+    string city
     string address
   }
   REVIEW {
     int id PK
     int customerId FK
     string productId "MongoDB ObjectId"
+    int sellerId "copied from the product"
     int rating "1 to 5"
     string text
+    timestamp createdAt
   }
   COUPON {
     int id PK
@@ -33,29 +45,70 @@ erDiagram
     int customerId FK
     int couponId FK
   }
+  SUPPORT_MESSAGE {
+    int id PK
+    int userId FK "thread owner"
+    enum senderRole "user, admin"
+    int senderId
+    string text "max 1000"
+    timestamp readAt
+    timestamp createdAt
+  }
   ORDER {
     int id PK
     int user_id "user id from JWT"
-    string product_id "MongoDB ObjectId"
-    string customer
-    int quantity
-    decimal total
     enum status "new, paid, shipped"
+    decimal subtotal
+    decimal discount
+    decimal total
+    string coupon_code
+    string ship_phone
+    string ship_address
+    timestamp created_at
+  }
+  ORDER_ITEM {
+    int id PK
+    int order_id FK
+    string product_id "MongoDB ObjectId"
+    int seller_id
+    string title "JSON with kk, ru, en"
+    decimal unit_price
+    int quantity
+  }
+  CART_ITEM {
+    int user_id PK
+    string product_id PK "MongoDB ObjectId"
+    int quantity
+  }
+  AUDIT_LOG {
+    int id PK
+    int admin_id FK
+    string action "user.block, user.role, product.delete, order.delete"
+    string target
     timestamp created_at
   }
   PRODUCT {
     ObjectId _id PK
-    string name
+    object name "kk, ru, en"
+    object description "kk, ru, en"
     number price
     number stock
     string category "phones, laptops, accessories"
+    array images "up to 5 urls"
+    int sellerId "users.id"
+    enum status "active, hidden"
     date createdAt
+    date updatedAt
   }
 
+  USER ||--o| CUSTOMER : "has one"
   CUSTOMER ||--o| PROFILE : "has one"
   CUSTOMER ||--o{ REVIEW : "has many"
   CUSTOMER ||--o{ CUSTOMER_COUPONS : "has"
   COUPON ||--o{ CUSTOMER_COUPONS : "has"
+  USER ||--o{ SUPPORT_MESSAGE : "owns thread"
   USER ||--o{ ORDER : "places"
-  PRODUCT ||--o{ ORDER : "ordered in"
+  USER ||--o{ AUDIT_LOG : "writes"
+  ORDER ||--o{ ORDER_ITEM : "contains"
+  PRODUCT ||--o{ ORDER_ITEM : "ordered in"
   PRODUCT ||--o{ REVIEW : "reviewed in"

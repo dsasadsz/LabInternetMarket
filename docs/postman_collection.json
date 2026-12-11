@@ -1,0 +1,481 @@
+{
+  "info": {
+    "_postman_id": "techmarket-final-0001",
+    "name": "TechMarket API",
+    "description": "Lab 9 auth scenarios plus final marketplace flows. Run against a server started with npm start (NODE_ENV=test recommended for repeated runs). Collection variables hold tokens between requests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "adminToken", "value": "" },
+    { "key": "sellerToken", "value": "" },
+    { "key": "userToken", "value": "" },
+    { "key": "productId", "value": "" },
+    { "key": "couponCode", "value": "SAVE10" }
+  ],
+  "item": [
+    {
+      "name": "Lab 9: auth scenarios",
+      "item": [
+        {
+          "name": "1 Register ignores admin role",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"name\": \"Postman User\",\n    \"email\": \"postman-user@example.com\",\n    \"password\": \"secret1\",\n    \"role\": \"admin\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/register", "host": ["{{baseUrl}}"], "path": ["api", "register"] }
+          }
+        },
+        {
+          "name": "2 Register invalid email",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"name\": \"Postman User\",\n    \"email\": \"not-an-email\",\n    \"password\": \"secret1\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/register", "host": ["{{baseUrl}}"], "path": ["api", "register"] }
+          }
+        },
+        {
+          "name": "3 Login correct credentials",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code === 200) { pm.collectionVariables.set('userToken', pm.response.json().token); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"email\": \"postman-user@example.com\",\n    \"password\": \"secret1\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/login", "host": ["{{baseUrl}}"], "path": ["api", "login"] }
+          }
+        },
+        {
+          "name": "4 Login wrong password",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"email\": \"postman-user@example.com\",\n    \"password\": \"wrong-pass\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/login", "host": ["{{baseUrl}}"], "path": ["api", "login"] }
+          }
+        },
+        {
+          "name": "5 Profile without token",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/profile", "host": ["{{baseUrl}}"], "path": ["api", "profile"] }
+          }
+        },
+        {
+          "name": "6 Profile with customer token",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/profile", "host": ["{{baseUrl}}"], "path": ["api", "profile"] }
+          }
+        },
+        {
+          "name": "7 Customer cannot create product",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"name\": \"Test product\",\n    \"price\": 1000,\n    \"stock\": 5,\n    \"category\": \"phones\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/products", "host": ["{{baseUrl}}"], "path": ["api", "products"] }
+          }
+        },
+        {
+          "name": "8 Admin login and creates product",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code === 200) { pm.collectionVariables.set('adminToken', pm.response.json().token); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"email\": \"admin@shop.kz\",\n    \"password\": \"Admin123!\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/login", "host": ["{{baseUrl}}"], "path": ["api", "login"] }
+          }
+        },
+        {
+          "name": "8b Admin creates legacy product",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code === 201) { pm.collectionVariables.set('productId', pm.response.json()._id); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"name\": \"Test product\",\n    \"price\": 1000,\n    \"stock\": 5,\n    \"category\": \"phones\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/products", "host": ["{{baseUrl}}"], "path": ["api", "products"] }
+          }
+        },
+        {
+          "name": "9 Admin deletes product",
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/products/{{productId}}", "host": ["{{baseUrl}}"], "path": ["api", "products", "{{productId}}"] }
+          }
+        },
+        {
+          "name": "10 Invalid JWT",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer not.a.token" }],
+            "url": { "raw": "{{baseUrl}}/api/profile", "host": ["{{baseUrl}}"], "path": ["api", "profile"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth: me, providers, social and phone",
+      "item": [
+        {
+          "name": "Register as seller",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code === 201) { pm.collectionVariables.set('sellerEmail', 'postman-seller@example.com'); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"name\": \"Postman Seller\",\n    \"email\": \"postman-seller@example.com\",\n    \"password\": \"secret1\",\n    \"role\": \"seller\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/register", "host": ["{{baseUrl}}"], "path": ["api", "register"] }
+          }
+        },
+        {
+          "name": "Login as seller",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code === 200) { pm.collectionVariables.set('sellerToken', pm.response.json().token); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"email\": \"postman-seller@example.com\",\n    \"password\": \"secret1\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/login", "host": ["{{baseUrl}}"], "path": ["api", "login"] }
+          }
+        },
+        {
+          "name": "GET /api/me",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/me", "host": ["{{baseUrl}}"], "path": ["api", "me"] }
+          }
+        },
+        {
+          "name": "PUT /api/me/profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"phone\": \"+77010000001\",\n    \"city\": \"Almaty\",\n    \"address\": \"Abay avenue 1\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/me/profile", "host": ["{{baseUrl}}"], "path": ["api", "me", "profile"] }
+          }
+        },
+        {
+          "name": "GET providers",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/auth/providers", "host": ["{{baseUrl}}"], "path": ["api", "auth", "providers"] }
+          }
+        },
+        {
+          "name": "POST social demo sign-in",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"provider\": \"google\",\n    \"email\": \"postman-social@gmail.com\",\n    \"name\": \"Social User\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/social", "host": ["{{baseUrl}}"], "path": ["api", "auth", "social"] }
+          }
+        },
+        {
+          "name": "POST phone request code",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"phone\": \"+77010000009\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/phone/request", "host": ["{{baseUrl}}"], "path": ["api", "auth", "phone", "request"] }
+          }
+        },
+        {
+          "name": "POST phone verify demo code",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n    \"phone\": \"+77010000009\",\n    \"code\": \"123456\",\n    \"name\": \"Phone User\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/phone/verify", "host": ["{{baseUrl}}"], "path": ["api", "auth", "phone", "verify"] }
+          }
+        },
+        {
+          "name": "POST avatar multipart",
+          "description": "Attach an image file in the avatar form-data field before sending.",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+            "body": { "mode": "formdata", "formdata": [{ "key": "avatar", "type": "file", "src": "" }] },
+            "url": { "raw": "{{baseUrl}}/api/me/avatar", "host": ["{{baseUrl}}"], "path": ["api", "me", "avatar"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Products, cart and checkout",
+      "item": [
+        {
+          "name": "GET products paginated search sort",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/products?page=1&limit=12&q=phone&category=phones&sort=price_asc",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "products"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "12" },
+                { "key": "q", "value": "phone" },
+                { "key": "category", "value": "phones" },
+                { "key": "sort", "value": "price_asc" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST product multipart with images",
+          "description": "data is a JSON string with trilingual name and description; attach up to 5 image files in images.",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": ["if (pm.response.code === 201) { pm.collectionVariables.set('productId', pm.response.json()._id); }"] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "data", "value": "{\"name\":{\"kk\":\"Тест тауары\",\"ru\":\"Тестовый товар\",\"en\":\"Feature product\"},\"description\":{\"kk\":\"Тест тауарының ұзын сипаттамасы осында.\",\"ru\":\"Здесь длинное описание тестового товара.\",\"en\":\"Long description of the feature product here.\"},\"price\":777,\"stock\":5,\"category\":\"phones\"}", "type": "text" },
+                { "key": "images", "type": "file", "src": "" }
+              ]
+            },
+            "url": { "raw": "{{baseUrl}}/api/products", "host": ["{{baseUrl}}"], "path": ["api", "products"] }
+          }
+        },
+        {
+          "name": "GET product by id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/products/{{productId}}", "host": ["{{baseUrl}}"], "path": ["api", "products", "{{productId}}"] }
+          }
+        },
+        {
+          "name": "GET my products",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/my/products?page=1&limit=12", "host": ["{{baseUrl}}"], "path": ["api", "my", "products"] }
+          }
+        },
+        {
+          "name": "GET product reviews",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/products/{{productId}}/reviews?page=1&limit=12", "host": ["{{baseUrl}}"], "path": ["api", "products", "{{productId}}", "reviews"] }
+          }
+        },
+        {
+          "name": "POST product review verified buyer only",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"rating\": 5,\n    \"text\": \"Works well\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/products/{{productId}}/reviews", "host": ["{{baseUrl}}"], "path": ["api", "products", "{{productId}}", "reviews"] }
+          }
+        },
+        {
+          "name": "PUT cart item",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"quantity\": 2\n}" },
+            "url": { "raw": "{{baseUrl}}/api/cart/items/{{productId}}", "host": ["{{baseUrl}}"], "path": ["api", "cart", "items", "{{productId}}"] }
+          }
+        },
+        {
+          "name": "GET cart with coupon preview",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/cart?couponCode={{couponCode}}", "host": ["{{baseUrl}}"], "path": ["api", "cart"], "query": [{ "key": "couponCode", "value": "{{couponCode}}" }] }
+          }
+        },
+        {
+          "name": "POST checkout",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"couponCode\": \"{{couponCode}}\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/checkout", "host": ["{{baseUrl}}"], "path": ["api", "checkout"] }
+          }
+        },
+        {
+          "name": "GET my sales",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{sellerToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/my/sales?page=1&limit=12", "host": ["{{baseUrl}}"], "path": ["api", "my", "sales"] }
+          }
+        },
+        {
+          "name": "GET public user profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/users/1/public", "host": ["{{baseUrl}}"], "path": ["api", "users", "1", "public"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Support",
+      "item": [
+        {
+          "name": "User posts support message",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"text\": \"Need help with an order\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/support/messages", "host": ["{{baseUrl}}"], "path": ["api", "support", "messages"] }
+          }
+        },
+        {
+          "name": "User fetches own thread",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{userToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/support/messages?after=0", "host": ["{{baseUrl}}"], "path": ["api", "support", "messages"], "query": [{ "key": "after", "value": "0" }] }
+          }
+        },
+        {
+          "name": "Admin lists support threads",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/support/threads", "host": ["{{baseUrl}}"], "path": ["api", "admin", "support", "threads"] }
+          }
+        },
+        {
+          "name": "Admin replies in thread",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"text\": \"We will help you\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/admin/support/threads/2/messages", "host": ["{{baseUrl}}"], "path": ["api", "admin", "support", "threads", "2", "messages"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Admin",
+      "item": [
+        {
+          "name": "GET admin stats",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/stats", "host": ["{{baseUrl}}"], "path": ["api", "admin", "stats"] }
+          }
+        },
+        {
+          "name": "GET admin users search",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/users?page=1&limit=12&q=postman&role=customer", "host": ["{{baseUrl}}"], "path": ["api", "admin", "users"] }
+          }
+        },
+        {
+          "name": "GET admin user inspector",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/users/2", "host": ["{{baseUrl}}"], "path": ["api", "admin", "users", "2"] }
+          }
+        },
+        {
+          "name": "PATCH admin user block or role",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{\n    \"isBlocked\": false\n}" },
+            "url": { "raw": "{{baseUrl}}/api/admin/users/2", "host": ["{{baseUrl}}"], "path": ["api", "admin", "users", "2"] }
+          }
+        },
+        {
+          "name": "GET admin orders",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/orders?page=1&limit=12&status=new", "host": ["{{baseUrl}}"], "path": ["api", "admin", "orders"] }
+          }
+        },
+        {
+          "name": "GET admin products",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/products?page=1&limit=12&status=active", "host": ["{{baseUrl}}"], "path": ["api", "admin", "products"] }
+          }
+        },
+        {
+          "name": "GET admin audit",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": { "raw": "{{baseUrl}}/api/admin/audit?limit=50", "host": ["{{baseUrl}}"], "path": ["api", "admin", "audit"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Lab demos",
+      "item": [
+        {
+          "name": "Debug error codes",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept-Language", "value": "en" }],
+            "url": { "raw": "{{baseUrl}}/api/debug/429", "host": ["{{baseUrl}}"], "path": ["api", "debug", "429"] }
+          }
+        },
+        {
+          "name": "Native products list",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/native/products", "host": ["{{baseUrl}}"], "path": ["api", "native", "products"] }
+          }
+        },
+        {
+          "name": "Health check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/healthz", "host": ["{{baseUrl}}"], "path": ["healthz"] }
+          }
+        }
+      ]
+    }
+  ]
+}

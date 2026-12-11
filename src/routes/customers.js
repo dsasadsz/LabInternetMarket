@@ -25,13 +25,23 @@ router.delete('/customers/:id', adminOnly, wrap(async (req, res) => {
   res.status(204).end();
 }));
 
-// Отзыв принадлежит покупателю; существование товара проверяется в MongoDB
-router.post('/reviews', wrap(async (req, res) => {
+// Старый способ создания отзыва от любого покупателя оставлен только администратору для демо; обычные отзывы идут через POST /api/products/:id/reviews
+router.post('/reviews', adminOnly, wrap(async (req, res) => {
   const { customerId, productId, rating, text } = req.body;
   const customer = await Customer.findByPk(intId(customerId));
   if (!customer) throw new AppError(404, 'nf.customer');
-  if (!(await Product.exists({ _id: productId }))) throw new AppError(404, 'nf.product');
-  res.status(201).json(await customer.createReview({ productId, rating, text }));
+  const product = await Product.findById(productId);
+  if (!product) throw new AppError(404, 'nf.product');
+  res.status(201).json(await customer.createReview({ productId: String(product._id), sellerId: product.sellerId ?? null, rating, text }));
+}));
+
+// Удаление отзыва доступно автору и администратору
+router.delete('/reviews/:id', wrap(async (req, res) => {
+  const review = await Review.findOne({ where: { id: intId(req.params.id) }, include: Customer });
+  if (!review) throw new AppError(404, 'nf.review');
+  if (req.user.role !== 'admin' && review.customer?.userId !== req.user.id) throw new AppError(403, 'auth.forbidden');
+  await review.destroy();
+  res.status(204).end();
 }));
 
 router.get('/coupons', wrap(async (req, res) => res.json(await Coupon.findAll())));
