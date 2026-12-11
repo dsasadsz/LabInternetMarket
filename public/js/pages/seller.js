@@ -1,6 +1,6 @@
 import { api, toastError } from '../core/api.js';
 import { state, setState } from '../core/state.js';
-import { t, pick, getLang, LOCALES } from '../core/i18n.js';
+import { t, pick, money, getLang, LOCALES } from '../core/i18n.js';
 import { esc, h } from '../core/dom.js';
 import { toast } from '../core/toast.js';
 import { skeletonRows, skeletonText } from '../ui/skeleton.js';
@@ -10,15 +10,14 @@ import { avatarElement } from '../ui/avatar.js';
 import { mountPagination } from '../ui/pagination.js';
 import { confirmDialog } from '../ui/modal.js';
 import { navigate } from '../core/router.js';
+import { PATHS } from '../ui/icons.js';
+import { createChart } from '../ui/chart.js';
+import { kpiCard } from '../ui/kpiCard.js';
+import { dataTable } from '../ui/table.js';
 
 const LANGS = ['kk', 'ru', 'en'];
 const CATEGORIES = ['phones', 'laptops', 'accessories'];
-const ICONS = {
-  phones: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
-  laptops: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 20h20"/>',
-  accessories: '<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="7" rx="1.5"/><rect x="17" y="14" width="4" height="7" rx="1.5"/>'
-};
-const icon = (cat) => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[cat] || ICONS.accessories}</svg>`;
+const icon = (cat) => `<svg viewBox="0 0 24 24" aria-hidden="true">${PATHS['cat-' + cat] || PATHS['cat-accessories']}</svg>`;
 
 let mounted = false;
 let root = null;
@@ -30,7 +29,13 @@ let salesPage = 1;
 let activeTab = 'products';
 let activeLang = 'kk';
 let editingId = null;
+let questionsData = null;
+let analyticsData = null;
+let balanceData = null;
+let returnsData = null;
 let photoItems = [];
+let specRows = [];
+const SPEC_KEYS = ['ram', 'storage', 'screen', 'camera', 'battery', 'cpu', 'gpu', 'os', 'weight', 'material', 'compatibility', 'warranty'];
 
 function renderStats() {
   const box = root?.querySelector('#seller-stats');
@@ -139,6 +144,237 @@ async function loadSales() {
   }
 }
 
+function renderQuestions() {
+  if (!mounted || !root || !questionsData) return;
+  const box = root.querySelector('#seller-questions');
+  if (!box) return;
+  const pending = questionsData.items.filter((q) => q.status === 'pending').length;
+  const badge = root.querySelector('#seller-qa-badge');
+  if (badge) {
+    badge.hidden = !pending;
+    badge.textContent = pending ? String(pending) : '';
+  }
+  box.replaceChildren();
+  if (!questionsData.items.length) {
+    box.innerHTML = `<p class="empty">${esc(t('qa.noQuestions'))}</p>`;
+    return;
+  }
+  const dateFmt = new Intl.DateTimeFormat(LOCALES[getLang()], { dateStyle: 'medium' });
+  for (const q of questionsData.items) {
+    const item = h('div', { class: 'item seller-question-item' });
+    const main = h('div', { class: 'seller-row-main' });
+    main.append(
+      h('b', null, h('a', { class: 'product-title-link', href: '#/product/' + q.productId }, pick(q.productTitle) || q.productId)),
+      ' ',
+      h('span', { class: 'badge ' + (q.status === 'pending' ? 'new' : '') }, q.status === 'pending' ? t('qa.pending') : t('qa.answered')),
+      h('div', null, h('small', null, (q.author?.name || '') + (q.createdAt ? ' · ' + dateFmt.format(new Date(q.createdAt)) : ''))),
+      h('p', { class: 'qa-question' }, q.question)
+    );
+    const textarea = h('textarea', { rows: '2', placeholder: t('qa.answerPlaceholder'), 'aria-label': t('qa.answerPlaceholder') }, q.answer || '');
+    const saveBtn = h('button', { class: 'btn sm', type: 'button' }, t('qa.saveAnswer'));
+    saveBtn.addEventListener('click', async () => {
+      try {
+        await api(`/questions/${q.id}/answer`, 'PUT', { answer: textarea.value.trim() });
+        toast(t('saved'), true);
+        loadQuestions();
+      } catch (err) {
+        toastError(err);
+      }
+    });
+    main.append(h('div', { class: 'qa-answer-form' }, textarea, saveBtn));
+    item.append(main);
+    box.append(item);
+  }
+}
+
+async function loadQuestions() {
+  try {
+    questionsData = await api('/my/questions?page=1&limit=25');
+    if (!mounted) return;
+    renderQuestions();
+  } catch (err) {
+    if (mounted) toastError(err);
+  }
+}
+
+async function loadPendingBadge() {
+  try {
+    const data = await api('/my/questions?status=pending&page=1&limit=1');
+    if (!mounted || !root) return;
+    const badge = root.querySelector('#seller-qa-badge');
+    if (badge) {
+      badge.hidden = !data.total;
+      badge.textContent = data.total ? String(data.total) : '';
+    }
+  } catch (e) { /* бейдж не критичен */ }
+}
+
+function renderAnalytics() {
+  const box = root?.querySelector('#seller-analytics');
+  if (!box || !analyticsData) return;
+  const totals = analyticsData.totalsFull || analyticsData.totals || {};
+  box.replaceChildren(
+    h('h2', null, t('analytics.title')),
+    h('div', { class: 'kpi-cards' },
+      kpiCard({ label: t('analytics.revenue'), value: money(totals.revenue || 0), trendPct: analyticsData.trend?.revenuePct }),
+      kpiCard({ label: t('analytics.orders'), value: String(totals.orders || 0), trendPct: analyticsData.trend?.ordersPct }),
+      kpiCard({ label: t('analytics.conversion'), value: (analyticsData.conversion?.ratePercent || 0) + '%', trendPct: null }),
+      kpiCard({ label: t('analytics.unitsSold'), value: String(totals.units || 0), trendPct: null })
+    ),
+    h('p', { class: 'muted' }, t('analytics.views') + ': ' + String(analyticsData.conversion?.views || 0) + ' · ' + t('analytics.ordersPerViews')),
+    h('h3', null, t('analytics.salesChart')),
+    createChart({
+      data: (analyticsData.daily || []).map((d) => ({ label: d.date, value: d.revenue })),
+      label: t('analytics.salesChart'),
+      formatValue: (v) => money(v)
+    }),
+    h('h3', null, t('analytics.topProducts')),
+    dataTable({
+      compact: true,
+      emptyText: t('ord.empty'),
+      columns: [
+        { key: 'title', label: t('seller.product'), render: (r) => h('a', { class: 'product-title-link', href: '#/product/' + r.productId }, pick(r.title) || r.productId) },
+        { key: 'units', label: t('analytics.unitsSold'), align: 'right' },
+        { key: 'revenue', label: t('analytics.revenue'), align: 'right', render: (r) => money(r.revenue) }
+      ],
+      rows: analyticsData.topProducts || []
+    })
+  );
+}
+
+async function loadAnalytics() {
+  try {
+    analyticsData = await api('/my/stats');
+    analyticsData.totalsFull = analyticsData.totals;
+    if (!mounted) return;
+    renderAnalytics();
+  } catch (err) {
+    if (mounted) toastError(err);
+  }
+}
+
+async function downloadSalesCsv() {
+  try {
+    const res = await fetch('/api/my/sales.csv', { headers: { Authorization: 'Bearer ' + state.token } });
+    if (!res.ok) throw new Error('csv');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'sales.csv';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    toast(t('net.failed'));
+  }
+}
+
+function renderBalance() {
+  const box = root?.querySelector('#seller-balance');
+  if (!box || !balanceData) return;
+  const entries = balanceData.entries || [];
+  const entriesTable = dataTable({
+    compact: true,
+    emptyText: t('payout.noEntries'),
+    columns: [
+      { key: 'type', label: t('payout.history'), render: (r) => t('payout.type.' + r.type) },
+      { key: 'amount', label: t('payout.amount'), align: 'right', render: (r) => h('span', { class: 'ledger-entry-amount' + (Number(r.amount) >= 0 ? ' positive' : '') }, money(r.amount)) },
+      { key: 'created_at', label: t('seller.date'), render: (r) => new Intl.DateTimeFormat(LOCALES[getLang()], { dateStyle: 'medium' }).format(new Date(r.created_at)) }
+    ],
+    rows: entries
+  });
+  const csvBtn = h('button', { class: 'btn soft', type: 'button' }, t('payout.downloadCsv'));
+  csvBtn.addEventListener('click', downloadSalesCsv);
+  box.replaceChildren(
+    h('div', { class: 'balance-card' },
+      h('div', null,
+        h('span', { class: 'kpi-label' }, t('payout.balance')),
+        h('div', { class: 'balance-value' }, money(balanceData.balance || 0)),
+        h('small', { class: 'muted' }, t('payout.commission', { pct: balanceData.commissionPercent ?? 10 }))
+      ),
+      csvBtn
+    ),
+    h('h3', null, t('payout.salesReport')),
+    entriesTable
+  );
+}
+
+async function loadBalance() {
+  try {
+    balanceData = await api('/my/balance');
+    if (!mounted) return;
+    renderBalance();
+  } catch (err) {
+    if (mounted) toastError(err);
+  }
+}
+
+function renderSellerReturns() {
+  const box = root?.querySelector('#seller-returns');
+  if (!box) return;
+  box.replaceChildren();
+  if (!returnsData?.length) {
+    box.innerHTML = `<p class="empty">${esc(t('returns.empty'))}</p>`;
+    return;
+  }
+  const dateFmt = new Intl.DateTimeFormat(LOCALES[getLang()], { dateStyle: 'medium' });
+  for (const r of returnsData) {
+    const item = h('div', { class: 'item return-admin-item' });
+    const main = h('div', { class: 'seller-row-main' });
+    main.append(
+      h('b', null, '#' + r.id + ' · ' + money(r.amount)),
+      ' ',
+      h('span', { class: 'badge ' + (r.status === 'pending' || r.status === 'escalated' ? 'new' : r.status.includes('rejected') ? 'low' : '') }, t('returns.status.' + r.status)),
+      h('div', null, h('small', null, t('returns.buyer') + ': ' + (r.buyer?.name || '') + ' · ' + dateFmt.format(new Date(r.created_at)))),
+      h('p', { class: 'qa-question' }, r.reason)
+    );
+    const messages = h('div', { class: 'return-messages' });
+    for (const m of r.messages || []) {
+      messages.append(h('div', { class: 'return-message' }, h('b', null, (m.sender?.name || '') + ': '), document.createTextNode(m.text)));
+    }
+    main.append(messages);
+    if (r.status === 'pending') {
+      const approveBtn = h('button', { class: 'btn sm', type: 'button' }, t('returns.approve'));
+      const rejectBtn = h('button', { class: 'btn sm danger', type: 'button' }, t('returns.reject'));
+      const decide = async (decision) => {
+        try {
+          await api(`/returns/${r.id}/seller-decision`, 'PUT', { decision });
+          toast(t('saved'), true);
+          loadReturns();
+          loadBalance();
+        } catch (err) { toastError(err); }
+      };
+      approveBtn.addEventListener('click', () => decide('approve'));
+      rejectBtn.addEventListener('click', () => decide('reject'));
+      main.append(h('div', { class: 'return-actions-row' }, approveBtn, rejectBtn));
+    }
+    const msgInput = h('input', { placeholder: t('returns.messagePlaceholder'), 'aria-label': t('returns.messagePlaceholder') });
+    const sendBtn = h('button', { class: 'btn sm soft', type: 'button' }, t('returns.send'));
+    sendBtn.addEventListener('click', async () => {
+      const text = msgInput.value.trim();
+      if (!text) return;
+      try {
+        await api(`/returns/${r.id}/messages`, 'POST', { text });
+        msgInput.value = '';
+        loadReturns();
+      } catch (err) { toastError(err); }
+    });
+    main.append(h('div', { class: 'return-form' }, msgInput, sendBtn));
+    item.append(main);
+    box.append(item);
+  }
+}
+
+async function loadReturns() {
+  try {
+    returnsData = await api('/my/returns?as=seller');
+    if (!mounted) return;
+    renderSellerReturns();
+  } catch (err) {
+    if (mounted) toastError(err);
+  }
+}
+
 async function loadAll() {
   if (root) {
     root.querySelector('#seller-error')?.replaceChildren();
@@ -159,6 +395,9 @@ async function loadAll() {
     renderStats();
     renderProducts();
     renderSales();
+    loadPendingBadge();
+    loadAnalytics();
+    loadBalance();
   } catch (err) {
     if (!mounted || !root) return;
     renderErrorView(root.querySelector('#seller-error'), { status: err.status || 503, message: err.message, onRetry: () => loadAll() });
@@ -172,10 +411,12 @@ function switchTab(tab) {
     btn.classList.toggle('on', on);
     btn.setAttribute('aria-selected', String(on));
   });
-  for (const name of ['products', 'sales', 'add']) {
+  for (const name of ['products', 'sales', 'add', 'questions', 'returns']) {
     const panel = root.querySelector(`#seller-panel-${name}`);
     if (panel) panel.hidden = name !== tab;
   }
+  if (tab === 'questions') loadQuestions();
+  if (tab === 'returns') loadReturns();
 }
 
 function switchLang(lang) {
@@ -258,6 +499,20 @@ function addPhotoFiles(files) {
   renderPhotos();
 }
 
+function renderSpecs() {
+  const box = root?.querySelector('#specs-rows');
+  if (!box) return;
+  box.replaceChildren(...specRows.map((row, index) => {
+    const keyInput = h('input', { list: 'spec-keys', value: row.key, placeholder: t('seller.specKey'), 'aria-label': t('seller.specKey') });
+    keyInput.addEventListener('input', () => { row.key = keyInput.value; });
+    const valueInput = h('input', { value: row.value, placeholder: t('seller.specValue'), 'aria-label': t('seller.specValue') });
+    valueInput.addEventListener('input', () => { row.value = valueInput.value; });
+    const remove = h('button', { class: 'btn sm danger', type: 'button' }, t('acc.avatarRemove'));
+    remove.addEventListener('click', () => { specRows.splice(index, 1); renderSpecs(); });
+    return h('div', { class: 'row' }, keyInput, valueInput, remove);
+  }));
+}
+
 function fillForm(product) {
   editingId = product?._id || null;
   root.querySelector('#product-form-title').textContent = product ? t('seller.editTitle') : t('seller.newTitle');
@@ -267,6 +522,10 @@ function fillForm(product) {
     root.querySelector(`#pdesc-${code}`).value = product?.description?.[code] || '';
   }
   root.querySelector('#pprice').value = product?.price ?? '';
+  root.querySelector('#pbrand').value = product?.brand || '';
+  root.querySelector('#poldprice').value = product?.oldPrice ?? '';
+  specRows = Object.entries(product?.specs || {}).map(([key, value]) => ({ key, value }));
+  renderSpecs();
   root.querySelector('#pstock').value = product?.stock ?? 0;
   root.querySelector('#pcategory').value = product?.category || 'phones';
   root.querySelector('#pstatus').checked = product ? product.status === 'active' : true;
@@ -283,6 +542,8 @@ function resetForm() {
   root.querySelector('#product-form-title').textContent = t('seller.newTitle');
   root.querySelector('#cancel-edit').hidden = true;
   root.querySelector('#pstatus').checked = true;
+  specRows = [];
+  renderSpecs();
   clearPhotoItems();
   renderPhotos();
   updateLangCompleteness();
@@ -304,10 +565,14 @@ function mount(container) {
       <section class="panel">
         <h1>${esc(t('nav.seller'))}</h1>
         <div id="seller-stats">${skeletonText()}</div>
+        <div id="seller-analytics">${skeletonText()}</div>
+        <div id="seller-balance">${skeletonText()}</div>
         <div class="seller-tabs" role="tablist" aria-label="${esc(t('nav.seller'))}">
           <button class="tab-btn on" type="button" role="tab" aria-selected="true" data-seller-tab="products">${esc(t('seller.tabProducts'))}</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-seller-tab="sales">${esc(t('seller.tabSales'))}</button>
           <button class="tab-btn" type="button" role="tab" aria-selected="false" data-seller-tab="add">${esc(t('cat.add'))}</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-seller-tab="questions">${esc(t('seller.tabQuestions'))}<span class="tab-count" id="seller-qa-badge" hidden></span></button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-seller-tab="returns">${esc(t('returns.title'))}</button>
         </div>
         <div id="seller-body">
           <div id="seller-panel-products">
@@ -317,6 +582,12 @@ function mount(container) {
           <div id="seller-panel-sales" hidden>
             <div id="seller-sales">${skeletonRows(4)}</div>
             <div id="seller-sales-pagination"></div>
+          </div>
+          <div id="seller-panel-questions" hidden>
+            <div id="seller-questions">${skeletonRows(3)}</div>
+          </div>
+          <div id="seller-panel-returns" hidden>
+            <div id="seller-returns">${skeletonRows(3)}</div>
           </div>
           <div id="seller-panel-add" hidden>
             <h2 id="product-form-title">${esc(t('seller.newTitle'))}</h2>
@@ -336,6 +607,10 @@ function mount(container) {
                 </label>
               </div>
               <div class="row">
+                <label class="form-field">${esc(t('seller.brand'))}<input id="pbrand" name="brand"></label>
+                <label class="form-field">${esc(t('seller.oldPrice'))}<input id="poldprice" name="oldPrice" type="number" min="1"></label>
+              </div>
+              <div class="row">
                 <label class="form-field">${esc(t('f.price'))}<input id="pprice" name="price" type="number" min="1" required></label>
                 <label class="form-field">${esc(t('f.stock'))}
                   <span class="stepper"><button class="icon-btn" id="stock-minus" type="button" aria-label="−">−</button><input id="pstock" name="stock" type="number" min="0" value="0"><button class="icon-btn" id="stock-plus" type="button" aria-label="+">+</button></span>
@@ -346,6 +621,12 @@ function mount(container) {
                 <label class="form-field">${esc(t('seller.status'))}
                   <span class="switch-row"><span>${esc(t('seller.active'))}</span><input class="switch" id="pstatus" type="checkbox" role="switch" checked></span>
                 </label>
+              </div>
+              <div>
+                <span class="form-field seller-photos-label">${esc(t('seller.specs'))}</span>
+                <datalist id="spec-keys">${SPEC_KEYS.map((k) => `<option value="${k}" label="${esc(t('spec.' + k))}"></option>`).join('')}</datalist>
+                <div id="specs-rows"></div>
+                <button class="btn soft sm" id="add-spec" type="button">${esc(t('seller.addSpec'))}</button>
               </div>
               <div>
                 <span class="form-field seller-photos-label">${esc(t('seller.photos'))}</span>
@@ -384,6 +665,11 @@ function mount(container) {
     updateLangCompleteness();
   });
   const stockInput = container.querySelector('#pstock');
+  container.querySelector('#add-spec')?.addEventListener('click', () => {
+    if (specRows.length >= 30) { toast(t('upload.count')); return; }
+    specRows.push({ key: '', value: '' });
+    renderSpecs();
+  });
   container.querySelector('#stock-minus').addEventListener('click', () => { stockInput.value = Math.max(0, Number(stockInput.value || 0) - 1); });
   container.querySelector('#stock-plus').addEventListener('click', () => { stockInput.value = Number(stockInput.value || 0) + 1; });
 
@@ -417,6 +703,9 @@ function mount(container) {
       name: Object.fromEntries(LANGS.map((c) => [c, container.querySelector(`#pname-${c}`).value.trim()])),
       description: Object.fromEntries(LANGS.map((c) => [c, container.querySelector(`#pdesc-${c}`).value.trim()])),
       price: Number(container.querySelector('#pprice').value),
+      brand: container.querySelector('#pbrand').value.trim(),
+      oldPrice: container.querySelector('#poldprice').value === '' ? null : Number(container.querySelector('#poldprice').value),
+      specs: Object.fromEntries(specRows.filter((r) => r.key.trim() && r.value.trim()).map((r) => [r.key.trim(), r.value.trim()])),
       stock: Number(container.querySelector('#pstock').value || 0),
       category: container.querySelector('#pcategory').value,
       status: container.querySelector('#pstatus').checked ? 'active' : 'hidden',

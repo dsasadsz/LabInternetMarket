@@ -26,9 +26,26 @@ const localizedDescription = new mongoose.Schema({
 const schema = new mongoose.Schema({
   name: { type: localized, required: [true, 'v.required'] },
   description: { type: localizedDescription, required: [true, 'v.required'] },
-  price: { type: Number, required: [true, 'v.required'], min: [1, 'v.product.price'] },
+  price: { type: Number, required: [true, 'v.required'], min: [1, 'v.product.price'], index: true },
   stock: { type: Number, default: 0, min: [0, 'v.product.stock'], validate: { validator: Number.isInteger, message: 'v.product.stock' } },
   category: { type: String, required: [true, 'v.required'], enum: { values: ['phones', 'laptops', 'accessories'], message: 'v.product.category' }, index: true },
+  brand: { type: String, trim: true, default: '', index: true },
+  oldPrice: {
+    type: Number,
+    default: null,
+    validate: {
+      validator: function (v) { return v === null || v === undefined || v > this.price; },
+      message: 'v.product.oldPrice'
+    }
+  },
+  specs: {
+    type: Map,
+    of: String,
+    default: new Map(),
+    validate: { validator: (v) => !v || v.size <= 30, message: 'v.product.specs' }
+  },
+  ratingAvg: { type: Number, default: null, index: true },
+  ratingCount: { type: Number, default: 0, min: [0, 'v.product.rating'] },
   images: {
     type: [String],
     default: [],

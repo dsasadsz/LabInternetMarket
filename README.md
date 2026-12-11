@@ -6,22 +6,24 @@
 Node.js, Express, MongoDB (драйвер mongodb и Mongoose), MySQL (mysql2), Sequelize, bcryptjs, jsonwebtoken, helmet, cors, express-rate-limit, multer, sharp.
 
 ## Запуск
-1. Запустите базы данных: `docker compose up -d` (или локально MongoDB на порту 27017 и MySQL с пользователем root без пароля).
-2. Установите зависимости: `npm install`.
-3. Запустите сервер: `npm start`, сайт откроется на http://localhost:3000.
-4. Каталог при первом запуске заполняется демонстрационными товарами.
-5. Проверки при работающем сервере: `npm run test:api` (сценарии лабораторной 9), `npm run test:features` (расширенные сценарии), `npm run check:i18n` (ключи словарей интерфейса).
+1. Полный запуск в Docker: `docker compose up -d --build` — поднимет MongoDB, MySQL и приложение (`app`, собирается из `Dockerfile`, образ на node:20-slim ради готовых бинарников sharp), сайт откроется на http://localhost:3000. Загруженные файлы хранятся в именованном томе `uploads-data` (`/app/uploads`).
+2. Локальный запуск без приложения в Docker: запустите базы данных `docker compose up -d mongo mysql` (или локально MongoDB на порту 27017 и MySQL с пользователем root без пароля), установите зависимости `npm install` и запустите сервер `npm start`, сайт откроется на http://localhost:3000.
+3. Каталог при первом запуске заполняется демонстрационными товарами.
+4. Проверки при работающем сервере: `npm run test:api` (сценарии лабораторной 9), `npm run test:features` (расширенные сценарии), `npm run check:i18n` (ключи словарей интерфейса).
 
 Переменные окружения описаны в `.env.example`. Администратор создается при запуске: `admin@shop.kz` / `Admin123!`. Демо-вход через соцсети и по телефону включен вне production, если не задано иное переменной `DEMO_SOCIAL`; в production он выключен, пока не подключен настоящий провайдер (точка расширения: `src/auth/providers/`).
+
+Демо-оплата выполняется провайдером `demo` (`src/payments/providers/`): успешный и неуспешный сценарии выбираются на экране оплаты, настоящие Kaspi и Stripe подключаются в том же реестре по ключам окружения. Корзина авторизованного покупателя резервирует товар на 15 минут (`CART_RESERVATION_TTL_MINUTES`); гостевые корзины в localStorage не резервируются.
 
 ## Структура
 ```
 server.js            точка входа, подключение маршрутов и обработчик ошибок
 src/db/              подключения к MongoDB, MySQL и Sequelize
 src/models/          модель товара (Mongoose)
-src/routes/          маршруты API: auth и me, products, native-products, orders и checkout, cart, customers, support, admin
-src/services/        accounts (создание аккаунтов), ratings (групповые рейтинги SQL), audit (журнал действий)
+src/routes/          маршруты API: auth и me, products, native-products, orders и checkout, cart, customers, support, admin, questions, payments, returns, ledger, verification, subscribe
+src/services/        accounts (создание аккаунтов), ratings (групповые рейтинги SQL), audit (журнал действий), orderStatus (статусный автомат заказов), coupon (правила купонов), ledger (комиссия и выплаты продавцов)
 src/auth/providers/  реестр провайдеров входа для демо-режима и будущего OAuth
+src/payments/        реестр платежных провайдеров; первым реализован demo, Kaspi и Stripe включаются ключами окружения
 src/views/           HTML-страницы ошибок сервера
 src/middleware.js    аутентификация, авторизация, лимит запросов
 src/upload.js        загрузка изображений: multer, проверка магических байтов, sharp в webp
@@ -120,10 +122,29 @@ docs/                диаграммы Mermaid, коллекция Postman
 | POST | /api/checkout | после входа, с заполненным профилем доставки |
 | GET, POST | /api/orders | после входа, покупатель видит только свои заказы |
 | GET | /api/orders/:id | после входа, владелец или admin |
+| POST | /api/orders/:id/cancel | после входа, владелец или admin, только пока new или paid |
+| POST | /api/orders/:id/pay | после входа, владелец; нужен заголовок Idempotency-Key |
+| GET | /api/payments/providers | после входа |
+| POST | /api/payments/webhook/:provider | подпись провайдера в заголовке X-Signature, без JWT |
 | PUT, DELETE | /api/orders/:id | только admin |
+| GET | /api/products/:id/related, /api/products/:id/questions | все |
+| POST | /api/products/:id/questions | после входа |
+| PUT | /api/questions/:id/answer | продавец товара или admin |
+| DELETE | /api/questions/:id | только admin |
+| GET | /api/my/questions | seller или admin |
+| GET | /api/my/stats | seller или admin, аналитика продаж |
+| GET | /api/my/balance, /api/my/sales.csv | seller или admin, баланс и отчет |
+| POST, GET | /api/returns, /api/my/returns | после входа, покупатель или продавец |
+| PUT, POST | /api/returns/:id/seller-decision, /api/returns/:id/escalate, /api/returns/:id/admin-decision | продавец товара, покупатель, admin |
+| GET, POST | /api/admin/returns, /api/admin/payouts | только admin |
+| POST, GET | /api/me/verification, /api/admin/verifications | seller подает заявку, admin решает |
+| GET | /api/admin/verifications/:id/document | только admin, файл из приватной папки |
+| POST | /api/login/2fa, /api/me/2fa/setup, /api/me/2fa/enable, /api/me/2fa/disable | второй шаг входа и настройка TOTP |
+| POST | /api/subscribe | все, подписка на новости |
+| PATCH | /api/admin/users/:id с unlock | только admin, снятие блокировки входа (423 auth.locked) |
 | GET, POST | /api/customers, /api/coupons, POST /api/reviews | после входа; POST /api/reviews только admin |
 | DELETE | /api/customers/:id | только admin |
-| POST | /api/coupons | только admin |
+| POST, PUT, DELETE | /api/coupons, /api/coupons/:id | только admin |
 | GET, POST | /api/support/messages | после входа, только свой тред |
 | GET, PATCH | /api/admin/users, /api/admin/users/:id | только admin |
 | GET | /api/admin/orders, /api/admin/products, /api/admin/stats, /api/admin/audit | только admin |
@@ -143,3 +164,11 @@ docs/                диаграммы Mermaid, коллекция Postman
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | учетная запись администратора, создаваемая при запуске | `admin@shop.kz`, `Admin123!` |
 | `DEMO_SOCIAL` | демо-вход через соцсети и телефон: `true` или `false`; пусто значит включен вне production | пусто |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | необязательная точка расширения OAuth для Google; oauth-поток не реализован | пусто |
+| `CART_RESERVATION_TTL_MINUTES` | на сколько минут корзина авторизованного покупателя резервирует товар | `15` |
+| `PAYMENT_WEBHOOK_SECRET` | секрет подписи webhook демо-провайдера | `demo-webhook-secret` в примере |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `KASPI_API_KEY`, `KASPI_WEBHOOK_SECRET` | ключи тестовых провайдеров Kaspi и Stripe; провайдер включается только при заданном секрете webhook | пусто |
+| `COMMISSION_PERCENT` | комиссия площадки с продаж продавца, проводится при доставке заказа | `10` |
+| `RETURN_WINDOW_DAYS` | окно возврата товара после доставки, дней | `14` |
+| `SUPPORT_EMAIL` | контакт в сообщении о блокировке входа (423) | `admin@777.com` |
+| `LOGIN_LOCKOUT_THRESHOLD`, `LOGIN_LOCKOUT_MINUTES` | число неверных попыток входа и длительность блокировки, минут; в `NODE_ENV=test` блокировка отключена | `5`, `15` |
+| `TOTP_ENCRYPTION_KEY` | ключ шифрования секретов 2FA в базе | `JWT_SECRET`, если не задана |

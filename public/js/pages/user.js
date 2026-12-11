@@ -23,7 +23,7 @@ function renderProfile() {
           <span id="user-avatar"></span>
           <div>
             <h1>${esc(current.name)}</h1>
-            <p class="muted"><span class="badge cat">${esc(t('role.' + current.role))}</span> ${esc(t('acc.created'))}: ${esc(joined)}</p>
+            <p class="muted"><span class="badge cat">${esc(t('role.' + current.role))}</span>${current.seller?.verified ? ` <span class="badge">${esc(t('verified.badge'))}</span>` : ''} ${esc(t('acc.created'))}: ${esc(joined)}</p>
           </div>
         </div>`;
 

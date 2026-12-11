@@ -15,6 +15,12 @@ const User = sequelize.define('user', {
   phone: { type: DataTypes.STRING, unique: true, validate: { is: { args: /^\+[1-9]\d{7,14}$/, msg: 'auth.phone' } } },
   showPurchases: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
   isBlocked: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  sellerVerified: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  failedLoginCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+  lockedUntil: { type: DataTypes.DATE },
+  totpSecret: { type: DataTypes.TEXT },
+  totpEnabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
+  recoveryCodes: { type: DataTypes.TEXT },
   lastSeenAt: { type: DataTypes.DATE }
 });
 
@@ -43,7 +49,27 @@ const Review = sequelize.define('review', {
 
 const Coupon = sequelize.define('coupon', {
   code: { type: DataTypes.STRING, allowNull: false, unique: true, validate: { notEmpty: { msg: 'v.coupon.code' } } },
-  discount: { type: DataTypes.INTEGER, allowNull: false, validate: { min: { args: [1], msg: 'v.coupon.discount' }, max: { args: [90], msg: 'v.coupon.discount' } } }
+  // discount это процент при type percent или сумма в тенге при type fixed; верхний предел процента проверяет маршрут создания
+  discount: { type: DataTypes.DECIMAL(12, 2), allowNull: false, validate: { min: { args: [1], msg: 'v.coupon.discount' } } },
+  type: { type: DataTypes.ENUM('percent', 'fixed'), allowNull: false, defaultValue: 'percent' },
+  minTotal: { type: DataTypes.DECIMAL(12, 2), allowNull: false, defaultValue: 0, validate: { min: { args: [0], msg: 'v.coupon.minTotal' } } },
+  startsAt: { type: DataTypes.DATE },
+  endsAt: { type: DataTypes.DATE },
+  category: { type: DataTypes.STRING },
+  maxUses: { type: DataTypes.INTEGER },
+  perUserLimit: { type: DataTypes.INTEGER, defaultValue: 1 }
+});
+
+// Вопрос о товаре: продавец копируется с товара при создании, статус выставляется при ответе
+const ProductQuestion = sequelize.define('productQuestion', {
+  productId: { type: DataTypes.STRING(24), allowNull: false },
+  userId: { type: DataTypes.INTEGER, allowNull: false },
+  sellerId: { type: DataTypes.INTEGER },
+  question: { type: DataTypes.TEXT, allowNull: false, validate: { len: { args: [2, 1000], msg: 'v.question.text' } } },
+  answer: { type: DataTypes.TEXT, validate: { len: { args: [2, 1000], msg: 'v.answer.text' } } },
+  answeredBy: { type: DataTypes.INTEGER },
+  answeredAt: { type: DataTypes.DATE },
+  status: { type: DataTypes.ENUM('pending', 'answered'), allowNull: false, defaultValue: 'pending' }
 });
 
 // Сообщение поддержки: тред принадлежит пользователю, senderId указывает автора с его ролью
@@ -71,4 +97,8 @@ SupportMessage.belongsTo(User, { foreignKey: 'userId' });
 Customer.belongsToMany(Coupon, { through: 'customerCoupons' });
 Coupon.belongsToMany(Customer, { through: 'customerCoupons' });
 
-module.exports = { sequelize, User, Customer, Profile, Review, Coupon, SupportMessage };
+// Вопросы задает пользователь, на них отвечает продавец товара или администратор
+User.hasMany(ProductQuestion, { foreignKey: 'userId', onDelete: 'CASCADE' });
+ProductQuestion.belongsTo(User, { foreignKey: 'userId' });
+
+module.exports = { sequelize, User, Customer, Profile, Review, Coupon, SupportMessage, ProductQuestion };

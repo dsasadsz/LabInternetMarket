@@ -82,4 +82,12 @@ async function mergeGuestCart() {
   return cart;
 }
 
-export { getGuestCart, saveGuestCart, guestCartCount, refreshCartCount, getLastServerCart, addToCart, mergeGuestCart };
+// Остаток времени резерва в формате минуты:секунды для обратного отсчета в корзине
+function formatReservationTime(ms) {
+  const totalSeconds = Math.max(0, Math.ceil(Number(ms) / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return String(minutes).padStart(2, '0') + ':' + String(seconds).padStart(2, '0');
+}
+
+export { getGuestCart, saveGuestCart, guestCartCount, refreshCartCount, getLastServerCart, addToCart, mergeGuestCart, formatReservationTime };

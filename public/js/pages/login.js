@@ -6,6 +6,8 @@ import { toast } from '../core/toast.js';
 import { navigate } from '../core/router.js';
 import { openModal } from '../ui/modal.js';
 import { mergeGuestCart } from '../core/cart.js';
+import { icon } from '../ui/icons.js';
+import { mergeGuestFavorites } from '../core/favorites.js';
 
 let mounted = false;
 
@@ -20,10 +22,12 @@ const PROVIDER_COLORS = {
 const GOOGLE_PATHS = '<path fill="#ea4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"/><path fill="#4285f4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.51h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.34z"/><path fill="#fbbc05" d="M5.84 14.1a7.2 7.2 0 0 1 0-4.2V7.06H2.18a11 11 0 0 0 0 9.88l3.66-2.84z"/><path fill="#34a853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>';
 const FACEBOOK_PATH = '<path d="M13.5 21v-7h2.4l.4-3h-2.8V9.1c0-.9.3-1.5 1.6-1.5h1.3V4.9c-.3 0-1.1-.1-2-.1-2 0-3.4 1.2-3.4 3.5V11H8.5v3H11v7h2.5z"/>';
 const APPLE_PATH = '<path d="M16.36 12.76c0-2.43 1.99-3.63 2.08-3.69-1.13-1.66-2.9-1.88-3.53-1.91-1.5-.15-2.93.88-3.69.88-.76 0-1.94-.86-3.19-.84-1.64.02-3.15.95-4 2.42-1.71 2.96-.43 7.35 1.21 9.75.8 1.18 1.75 2.5 3.01 2.45 1.21-.05 1.66-.78 3.12-.78s1.87.78 3.14.76c1.3-.02 2.12-1.18 2.92-2.36.92-1.35 1.3-2.65 1.32-2.72-.03-.01-2.54-.98-2.39-3.96zM14.16 5.06c.67-.81 1.12-1.94 1-3.06-.97.04-2.14.64-2.83 1.45-.62.72-1.16 1.87-1.02 2.97 1.08.08 2.18-.55 2.85-1.36z"/>';
-const PHONE_PATH = '<path d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 0 0 2.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 0 1-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 0 0-1.091-.852H4.5A2.25 2.25 0 0 0 2.25 4.5v2.25z"/>';
-
 function providerIcon(id) {
   const span = h('span', { class: 'provider-icon', 'aria-hidden': 'true' });
+  if (id === 'phone') {
+    span.append(icon('phone'));
+    return span;
+  }
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   if (id === 'google') {
@@ -34,11 +38,6 @@ function providerIcon(id) {
   } else if (id === 'apple') {
     svg.innerHTML = APPLE_PATH;
     svg.setAttribute('fill', PROVIDER_COLORS[id]);
-  } else if (id === 'phone') {
-    svg.innerHTML = PHONE_PATH;
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.6');
   } else {
     const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     text.setAttribute('x', '12');
@@ -57,6 +56,7 @@ function providerIcon(id) {
 function finishLogin(data) {
   setSession(data.token, data.user);
   mergeGuestCart();
+  mergeGuestFavorites();
   toast(t('acc.loggedAs', { role: t('role.' + data.user.role) }), true);
   navigate('/account');
 }
@@ -183,6 +183,34 @@ function providerButtons(container) {
     .catch(() => { /* при недоступности API кнопки остаются в демо-режиме по умолчанию */ });
 }
 
+// Второй шаг входа: пароль принят, нужен код из приложения или резервный код
+function showTwofaStep(container, pendingToken) {
+  const form = container.querySelector('#auth-form');
+  if (!form) return;
+  const codeInput = h('input', {
+    name: 'code', required: true, inputmode: 'text', autocomplete: 'one-time-code',
+    placeholder: t('2fa.code'), 'aria-label': t('2fa.code')
+  });
+  const stepForm = h('form', { class: 'stack card auth-card', id: 'twofa-form' },
+    h('h2', null, t('settings.twofaTitle')),
+    h('p', { class: 'muted' }, t('auth.twofaHint')),
+    codeInput,
+    h('button', { class: 'btn', type: 'submit' }, t('2fa.verify'))
+  );
+  stepForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const data = await api('/login/2fa', 'POST', { pendingToken, code: codeInput.value.trim() }, { anonymous: true });
+      if (!mounted) return;
+      finishLogin(data);
+    } catch (err) {
+      if (mounted) toastError(err);
+    }
+  });
+  form.replaceWith(stepForm);
+  codeInput.focus();
+}
+
 // Вход и регистрация: один модуль на два маршрута, провайдеры и телефон доступны на обоих
 function mount(container, { path } = {}) {
   mounted = true;
@@ -242,6 +270,10 @@ function mount(container, { path } = {}) {
       }
       const data = await api('/login', 'POST', formData(e.target), { anonymous: true });
       if (!mounted) return;
+      if (data.requires2fa) {
+        showTwofaStep(container, data.pendingToken);
+        return;
+      }
       finishLogin(data);
     } catch (err) {
       if (mounted) toastError(err);

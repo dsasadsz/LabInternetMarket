@@ -1,9 +1,10 @@
 // Бизнес-ошибка с HTTP-кодом; message это ключ из src/messages.js
 class AppError extends Error {
-  constructor(status, message, details) {
+  constructor(status, message, details, params) {
     super(message);
     this.status = status;
     this.details = details;
+    this.params = params;
   }
 }
 

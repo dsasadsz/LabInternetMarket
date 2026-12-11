@@ -1,0 +1,23 @@
+/* Онбординг-тур первого визита: затемнение с вырезом-подсветкой и подсказка со стрелкой */
+.tour-root { position: fixed; inset: 0; z-index: 120; pointer-events: none; }
+.tour-backdrop { position: absolute; inset: 0; background: transparent; pointer-events: auto; }
+.tour-hole { position: absolute; border-radius: 14px; box-shadow: 0 0 0 9999px rgba(10, 12, 24, .62); pointer-events: none; transition: left .25s ease, top .25s ease, width .25s ease, height .25s ease; }
+.tour-tooltip { position: absolute; width: min(340px, calc(100vw - 24px)); background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 16px; pointer-events: auto; transition: left .2s ease, top .2s ease; }
+.tour-tooltip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tour-title { margin: 0 0 6px; font-size: 17px; }
+.tour-text { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.tour-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.tour-dots-wrap { display: flex; flex-direction: column; gap: 5px; }
+.tour-step-label { font-size: 12px; color: var(--muted); }
+.tour-dots { display: flex; gap: 5px; }
+.tour-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--line); }
+.tour-dot.on { background: var(--accent); }
+.tour-actions { display: flex; gap: 6px; align-items: center; }
+.tour-arrow { position: absolute; width: 0; height: 0; pointer-events: none; }
+.tour-arrow.is-bottom { border-left: 10px solid transparent; border-right: 10px solid transparent; border-bottom: 10px solid var(--surface); }
+.tour-arrow.is-top { border-left: 10px solid transparent; border-right: 10px solid transparent; border-top: 10px solid var(--surface); }
+.footer-link-btn { border: 0; background: none; font: inherit; color: var(--muted); cursor: pointer; padding: 0; text-decoration: none; }
+.footer-link-btn:hover { color: var(--ink); text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) {
+  .tour-hole, .tour-tooltip { transition: none; }
+}

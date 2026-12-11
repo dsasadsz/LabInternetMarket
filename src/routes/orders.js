@@ -1,12 +1,15 @@
 const router = require('express').Router();
 const checkoutRouter = require('express').Router();
 const { pool } = require('../db/mysql');
-const { sequelize, User, Customer, Profile, Coupon } = require('../db/sequelize');
+const { User, Customer, Profile } = require('../db/sequelize');
 const Product = require('../models/product');
 const { AppError, wrap } = require('../errors');
 const { auth, adminOnly, intId } = require('../middleware');
 const { buildCart, loadCartRows, MAX_DISTINCT } = require('./cart');
 const { logAudit } = require('../services/audit');
+const { STATUSES, changeOrderStatus, cancelOrder, recordHistory } = require('../services/orderStatus');
+const { eligibleSubtotalFor, assertCouponRules, getRedemptionCounts } = require('../services/coupon');
+const { bookOrderDelivered } = require('../services/ledger');
 
 // Проверка тела запроса, все ошибки возвращаются одним ответом 422
 function check(b) {
@@ -20,6 +23,10 @@ async function withItems(orders) {
   if (!orders.length) return orders;
   const ids = orders.map((o) => o.id);
   const [items] = await pool.query('SELECT * FROM order_items WHERE order_id IN (?) ORDER BY id', [ids]);
+  let history = [];
+  try {
+    [history] = await pool.query('SELECT * FROM order_status_history WHERE order_id IN (?) ORDER BY id', [ids]);
+  } catch (e) { /* таблица истории может отсутствовать на старых базах до инициализации */ }
   const nameById = new Map();
   const userIds = [...new Set(orders.map((o) => o.user_id).filter(Boolean))];
   if (userIds.length) {
@@ -29,6 +36,7 @@ async function withItems(orders) {
   return orders.map((order) => ({
     ...order,
     customer: nameById.get(order.user_id) || null,
+    history: history.filter((hst) => hst.order_id === order.id),
     items: items
       .filter((i) => i.order_id === order.id)
       .map((i) => ({
@@ -76,7 +84,8 @@ router.get('/:id', wrap(async (req, res) => {
   res.json((await withItems(rows))[0]);
 }));
 
-// Оформление корзины: профиль обязателен, остаток списывается атомарно по товарам, заказ пишется одной транзакцией MySQL
+// Оформление корзины: профиль обязателен, остаток списывается атомарно по товарам, заказ пишется одной транзакцией MySQL.
+// Купон списывается внутри той же транзакции, что и заказ, поэтому сбой после коммита не оставляет купон доступным повторно.
 checkoutRouter.post('/checkout', auth, wrap(async (req, res) => {
   const rows = await loadCartRows(req.user.id);
   if (!rows.length) throw new AppError(422, 'cart.empty');
@@ -114,19 +123,53 @@ checkoutRouter.post('/checkout', auth, wrap(async (req, res) => {
 
   const shipAddress = `${profile.city}, ${profile.address}`;
   let orderId;
+  let finalDiscount = preview.discount;
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    let couponRow = null;
+    if (couponCode) {
+      const [couponRows] = await conn.query('SELECT * FROM shop_seq.coupons WHERE code = ? FOR UPDATE', [couponCode]);
+      if (!couponRows.length) throw new AppError(404, 'nf.coupon');
+      couponRow = couponRows[0];
+      const [assignedRows] = await conn.query(
+        'SELECT customerId FROM shop_seq.customerCoupons WHERE customerId = ? AND couponId = ?',
+        [customer.id, couponRow.id]
+      );
+      const { totalCount, userCount } = await getRedemptionCounts(couponRow.id, req.user.id, conn);
+      const eligible = eligibleSubtotalFor(couponRow, preview.items);
+      finalDiscount = assertCouponRules({
+        coupon: couponRow,
+        eligibleSubtotal: eligible,
+        totalCount,
+        userCount,
+        assigned: assignedRows.length > 0
+      });
+    }
+
+    const finalTotal = Math.round((preview.subtotal - finalDiscount) * 100) / 100;
     const [r] = await conn.query(
       'INSERT INTO orders (user_id, status, subtotal, discount, total, coupon_code, ship_phone, ship_address) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [req.user.id, 'new', preview.subtotal, preview.discount, preview.total, couponCode, profile.phone, shipAddress]
+      [req.user.id, 'new', preview.subtotal, finalDiscount, finalTotal, couponCode, profile.phone, shipAddress]
     );
     orderId = r.insertId;
+    await recordHistory(conn, orderId, 'new', req.user.id);
     for (const item of decremented) {
       await conn.query(
         'INSERT INTO order_items (order_id, product_id, seller_id, title, unit_price, quantity) VALUES (?, ?, ?, ?, ?, ?)',
         [orderId, item.productId, item.product.sellerId ?? null, JSON.stringify(item.product.name), item.product.price, item.quantity]
       );
+    }
+    if (couponRow) {
+      await conn.query(
+        'INSERT INTO coupon_redemptions (coupon_id, user_id, order_id) VALUES (?, ?, ?)',
+        [couponRow.id, req.user.id, orderId]
+      );
+      const perUserLimit = couponRow.perUserLimit === null || couponRow.perUserLimit === undefined ? 1 : Number(couponRow.perUserLimit);
+      if (perUserLimit === 1) {
+        await conn.query('DELETE FROM shop_seq.customerCoupons WHERE customerId = ? AND couponId = ?', [customer.id, couponRow.id]);
+      }
     }
     await conn.query('DELETE FROM cart_items WHERE user_id = ?', [req.user.id]);
     await conn.commit();
@@ -140,28 +183,18 @@ checkoutRouter.post('/checkout', auth, wrap(async (req, res) => {
     conn.release();
   }
 
-  if (couponCode) {
-    try {
-      const coupon = await Coupon.findOne({ where: { code: couponCode } });
-      if (coupon && customer) {
-        await sequelize.query('DELETE FROM customerCoupons WHERE customerId = ? AND couponId = ?', { replacements: [customer.id, coupon.id] });
-      }
-    } catch (e) {
-      console.error('Coupon consume:', e.message);
-    }
-  }
-
   res.status(201).json({
     id: orderId,
     user_id: req.user.id,
     customer: user?.name || null,
     status: 'new',
     subtotal: preview.subtotal,
-    discount: preview.discount,
-    total: preview.total,
+    discount: finalDiscount,
+    total: Math.round((preview.subtotal - finalDiscount) * 100) / 100,
     coupon_code: couponCode,
     ship_phone: profile.phone,
     ship_address: shipAddress,
+    history: [{ order_id: orderId, status: 'new', actor_id: req.user.id }],
     items: decremented.map((item) => ({
       product_id: item.productId,
       seller_id: item.product.sellerId ?? null,
@@ -173,7 +206,7 @@ checkoutRouter.post('/checkout', auth, wrap(async (req, res) => {
 }));
 
 // Создание заказа: товар берется из MongoDB, остаток уменьшается сразу, позиция заказа пишется в order_items.
-// Покупатель определяется по токену, а не по телу запроса. Полноценный checkout с корзиной появится в Task 9.
+// Покупатель определяется по токену, а не по телу запроса. Оформление корзины идет через POST /api/checkout выше.
 router.post('/', wrap(async (req, res) => {
   check(req.body);
   const { productId, quantity } = req.body;
@@ -198,6 +231,7 @@ router.post('/', wrap(async (req, res) => {
       'INSERT INTO order_items (order_id, product_id, seller_id, title, unit_price, quantity) VALUES (?, ?, ?, ?, ?, ?)',
       [orderId, String(product._id), product.sellerId ?? null, JSON.stringify(product.name), product.price, quantity]
     );
+    await recordHistory(pool, orderId, 'new', req.user.id).catch(() => {});
     res.status(201).json({
       id: orderId,
       user_id: req.user.id,
@@ -205,6 +239,7 @@ router.post('/', wrap(async (req, res) => {
       subtotal: total,
       discount: 0,
       total,
+      history: [{ order_id: orderId, status: 'new', actor_id: req.user.id }],
       items: [{
         product_id: String(product._id),
         seller_id: product.sellerId ?? null,
@@ -221,16 +256,35 @@ router.post('/', wrap(async (req, res) => {
   }
 }));
 
-// Смена статуса только для администратора; отправленный заказ изменить нельзя
+// Отмена покупателем: только владелец и только пока заказ new или paid; остатки возвращает сервис статуса
+router.post('/:id/cancel', wrap(async (req, res) => {
+  const id = intId(req.params.id);
+  const [rows] = await pool.query('SELECT user_id FROM orders WHERE id = ?', [id]);
+  if (!rows.length || (req.user.role !== 'admin' && rows[0].user_id !== req.user.id)) throw new AppError(404, 'nf.order');
+  const result = await cancelOrder({ orderId: id, actorId: req.user.id });
+  if (result.changed) await logAudit(req.user.id, 'order.cancel', id);
+  const [fresh] = await pool.query('SELECT * FROM orders WHERE id = ?', [id]);
+  res.json((await withItems(fresh))[0]);
+}));
+
+// Смена статуса только для администратора; разрешенные переходы определяет src/services/orderStatus.js
 router.put('/:id/status', adminOnly, wrap(async (req, res) => {
   const id = intId(req.params.id);
   const { status } = req.body;
-  if (!['new', 'paid', 'shipped'].includes(status)) throw new AppError(422, 'err.validation', ['v.order.status']);
-  const [rows] = await pool.query('SELECT status FROM orders WHERE id = ?', [id]);
-  if (!rows.length) throw new AppError(404, 'nf.order');
-  if (rows[0].status === 'shipped') throw new AppError(409, 'conflict.shipped');
-  await pool.query('UPDATE orders SET status = ? WHERE id = ?', [status, id]);
-  res.json({ id, status });
+  if (!STATUSES.includes(status)) throw new AppError(422, 'err.validation', ['v.order.status']);
+  let result;
+  if (status === 'cancelled') {
+    result = await cancelOrder({ orderId: id, actorId: req.user.id });
+    if (result.changed) await logAudit(req.user.id, 'order.cancel', id);
+  } else {
+    result = await changeOrderStatus({ orderId: id, to: status, actorId: req.user.id });
+    if (result.changed && status === 'delivered') {
+      // Комиссия и продажа продавца проводятся в момент доставки заказа
+      await bookOrderDelivered(id).catch((e) => console.error('Ledger:', e.message));
+    }
+    if (result.changed) await logAudit(req.user.id, 'order.status', `${id}:${status}`);
+  }
+  res.json({ id, status: result.status, changed: result.changed, history: result.history });
 }));
 
 router.delete('/:id', adminOnly, wrap(async (req, res) => {

@@ -1,12 +1,12 @@
 import { api, toastError } from '../core/api.js';
-import { setState, setUser, setSession, clearSession } from '../core/state.js';
-import { t, getLang, LOCALES } from '../core/i18n.js';
-import { esc, formatPhoneInput, normalizePhone } from '../core/dom.js';
+import { setState, setUser, setSession } from '../core/state.js';
+import { t } from '../core/i18n.js';
+import { esc, h, formatPhoneInput, normalizePhone } from '../core/dom.js';
 import { toast } from '../core/toast.js';
 import { skeletonText } from '../ui/skeleton.js';
 import { renderErrorView } from '../ui/errorView.js';
 import { avatarElement } from '../ui/avatar.js';
-import { navigate } from '../core/router.js';
+import { cabinetLayout } from '../ui/cabinetLayout.js';
 
 let mounted = false;
 let root = null;
@@ -14,6 +14,8 @@ let me = null;
 let pendingAvatar = null;
 let pendingPreviewUrl = null;
 let needFields = [];
+let activeSection = 'profile';
+let deliveryFormApi = null;
 
 function clearPendingAvatar() {
   if (pendingPreviewUrl) URL.revokeObjectURL(pendingPreviewUrl);
@@ -64,24 +66,39 @@ function cropSquare(file) {
   });
 }
 
-function providerLabel(provider) {
-  const key = 'acc.provider.' + provider;
-  const label = t(key);
-  return label === key ? provider : label;
+// Общая форма адреса доставки: используется на странице адресов кабинета и в оформлении заказа
+function createDeliveryForm(profile = {}) {
+  const phoneInput = h('input', { value: profile.phone || '', placeholder: '+7 (___) ___-__-__', autocomplete: 'tel', 'aria-label': t('f.phone') });
+  phoneInput.addEventListener('input', () => formatPhoneInput(phoneInput));
+  const cityInput = h('input', { value: profile.city || '', autocomplete: 'address-level2', 'aria-label': t('f.city') });
+  const addressInput = h('input', { value: profile.address || '', autocomplete: 'street-address', 'aria-label': t('f.address') });
+  const element = h('div', { class: 'stack delivery-fields' },
+    h('label', { class: 'form-field' }, t('f.phone'), phoneInput),
+    h('label', { class: 'form-field' }, t('f.city'), cityInput),
+    h('label', { class: 'form-field' }, t('f.address'), addressInput)
+  );
+  return {
+    element,
+    inputs: { phone: phoneInput, city: cityInput, address: addressInput },
+    values() {
+      return {
+        phone: normalizePhone(phoneInput.value),
+        city: cityInput.value.trim(),
+        address: addressInput.value.trim()
+      };
+    },
+    setValues(next = {}) {
+      phoneInput.value = next.phone || '';
+      cityInput.value = next.city || '';
+      addressInput.value = next.address || '';
+    }
+  };
 }
 
-function renderSections(needFields) {
-  if (!mounted || !root || !me) return;
-  const { user, profile } = me;
-  const date = user.createdAt ? new Date(user.createdAt).toLocaleDateString(LOCALES[getLang()]) : '';
-  const completeBadge = me.profileComplete
-    ? `<span class="badge">${esc(t('acc.complete'))}</span>`
-    : `<span class="badge new">${esc(t('acc.incomplete'))}</span>`;
-  const needBox = needFields.length
-    ? `<div class="need-box">${esc(t('acc.needFields'))} ${needFields.map((f) => esc(t('f.' + f))).join(', ')}</div>`
-    : '';
-
-  root.querySelector('#acc-body').innerHTML = `
+function renderProfile() {
+  const { user } = me;
+  const box = root.querySelector('#acc-body');
+  box.innerHTML = `
     <div class="account-sections">
       <section class="card">
         <h2>${esc(t('acc.avatar'))}</h2>
@@ -99,18 +116,6 @@ function renderSections(needFields) {
           <button class="btn" type="submit">${esc(t('acc.saveName'))}</button>
         </form>
       </section>
-
-      <section class="card">
-        <h2>${esc(t('acc.delivery'))} ${completeBadge}</h2>
-        ${needBox}
-        <form id="delivery-form" class="stack">
-          <label>${esc(t('f.phone'))}<input id="acc-phone" name="phone" value="${esc(profile?.phone || '')}" placeholder="+7 (___) ___-__-__" autocomplete="tel"></label>
-          <label>${esc(t('f.city'))}<input id="acc-city" name="city" value="${esc(profile?.city || '')}" autocomplete="address-level2"></label>
-          <label>${esc(t('f.address'))}<input id="acc-address" name="address" value="${esc(profile?.address || '')}" autocomplete="street-address"></label>
-          <button class="btn" type="submit">${esc(t('acc.saveDelivery'))}</button>
-        </form>
-      </section>
-
       <section class="card">
         <h2>${esc(t('acc.privacy'))}</h2>
         <div class="switch-row">
@@ -118,24 +123,53 @@ function renderSections(needFields) {
           <input class="switch" id="acc-show-purchases" type="checkbox" role="switch" ${user.showPurchases ? 'checked' : ''}>
         </div>
       </section>
-
-      <section class="card">
-        <h2>${esc(t('acc.security'))}</h2>
-        <dl>
-          <dt>${esc(t('f.email'))}</dt><dd>${esc(user.email || '')}</dd>
-          <dt>${esc(t('acc.role'))}</dt><dd>${esc(t('role.' + user.role))}</dd>
-          <dt>${esc(t('acc.provider'))}</dt><dd>${esc(providerLabel(user.provider))}</dd>
-          <dt>${esc(t('acc.created'))}</dt><dd>${esc(date)}</dd>
-        </dl>
-        <button class="btn danger" id="bo" type="button">${esc(t('acc.logout'))}</button>
-      </section>
     </div>`;
-
   renderAvatarPreview();
-  bindEvents();
+  bindProfileEvents();
 }
 
-function bindEvents() {
+function renderAddresses() {
+  const { profile } = me;
+  const box = root.querySelector('#acc-body');
+  const completeBadge = me.profileComplete
+    ? `<span class="badge">${esc(t('acc.complete'))}</span>`
+    : `<span class="badge new">${esc(t('acc.incomplete'))}</span>`;
+  const needBox = needFields.length
+    ? `<div class="need-box">${esc(t('acc.needFields'))} ${needFields.map((f) => esc(t('f.' + f))).join(', ')}</div>`
+    : '';
+  box.innerHTML = `
+    <div class="account-sections">
+      <section class="card">
+        <h2>${esc(t('acc.delivery'))} ${completeBadge}</h2>
+        ${needBox}
+        <form id="delivery-form" class="stack">
+          <div id="delivery-slot"></div>
+          <button class="btn" type="submit">${esc(t('acc.saveDelivery'))}</button>
+        </form>
+      </section>
+    </div>`;
+  deliveryFormApi = createDeliveryForm(profile || {});
+  box.querySelector('#delivery-slot')?.append(deliveryFormApi.element);
+  root.querySelector('#delivery-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/me/profile', 'PUT', deliveryFormApi.values());
+      if (!mounted) return;
+      toast(t('saved'), true);
+      loadMe();
+    } catch (err) {
+      if (mounted) toastError(err);
+    }
+  });
+}
+
+function renderSections() {
+  if (!mounted || !root || !me) return;
+  if (activeSection === 'addresses') renderAddresses();
+  else renderProfile();
+}
+
+function bindProfileEvents() {
   const fileInput = root.querySelector('#avatar-file');
   fileInput?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -201,25 +235,6 @@ function bindEvents() {
     }
   });
 
-  const phoneInput = root.querySelector('#acc-phone');
-  phoneInput?.addEventListener('input', () => formatPhoneInput(phoneInput));
-
-  root.querySelector('#delivery-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      await api('/me/profile', 'PUT', {
-        phone: normalizePhone(phoneInput.value),
-        city: root.querySelector('#acc-city').value.trim(),
-        address: root.querySelector('#acc-address').value.trim()
-      });
-      if (!mounted) return;
-      toast(t('saved'), true);
-      loadMe();
-    } catch (err) {
-      if (mounted) toastError(err);
-    }
-  });
-
   root.querySelector('#acc-show-purchases')?.addEventListener('change', async (e) => {
     const checked = e.target.checked;
     try {
@@ -233,11 +248,6 @@ function bindEvents() {
       if (mounted) toastError(err);
     }
   });
-
-  root.querySelector('#bo')?.addEventListener('click', () => {
-    clearSession();
-    navigate('/');
-  });
 }
 
 async function loadMe() {
@@ -250,9 +260,10 @@ async function loadMe() {
     const data = await api('/me');
     if (!mounted) return;
     me = data;
+    deliveryFormApi = null;
     setUser(data.user);
     setState({ profile: data.profile });
-    renderSections(parseNeed());
+    renderSections();
   } catch (err) {
     if (!mounted || !root) return;
     const body = root.querySelector('#acc-body');
@@ -261,24 +272,25 @@ async function loadMe() {
   }
 }
 
-function parseNeed() {
-  return needFields;
-}
-
 function mount(container, ctx = {}) {
   mounted = true;
   root = container;
   me = null;
+  deliveryFormApi = null;
   needFields = String(ctx.query?.need || '').split(',').map((s) => s.trim()).filter((s) => ['phone', 'city', 'address'].includes(s));
+  activeSection = ctx.query?.section === 'addresses' || ctx.path === '/addresses' ? 'addresses' : 'profile';
+  if (needFields.length) activeSection = 'addresses';
   clearPendingAvatar();
-  container.innerHTML = `
-    <div class="wrap page-main">
-      <section class="panel">
-        <h1>${esc(t('acc.title'))}</h1><p class="sub">${esc(t('acc.sub'))}</p>
-        <div id="acc-body">${skeletonText()}</div>
-        <div id="acc-error"></div>
-      </section>
-    </div>`;
+  container.innerHTML = `<div class="wrap page-main"><div id="cabinet-slot"></div></div>`;
+  const { layout, content } = cabinetLayout(activeSection === 'addresses' ? 'addresses' : 'profile');
+  container.querySelector('#cabinet-slot')?.replaceChildren(layout);
+  const title = activeSection === 'addresses' ? t('cabinet.addresses') : t('acc.title');
+  content.innerHTML = `
+    <section class="panel">
+      <h1>${esc(title)}</h1><p class="sub">${esc(t('acc.sub'))}</p>
+      <div id="acc-body">${skeletonText()}</div>
+      <div id="acc-error"></div>
+    </section>`;
   loadMe();
 }
 
@@ -286,7 +298,8 @@ function unmount() {
   mounted = false;
   root = null;
   me = null;
+  deliveryFormApi = null;
   clearPendingAvatar();
 }
 
-export { mount, unmount };
+export { mount, unmount, createDeliveryForm };

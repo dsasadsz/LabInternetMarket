@@ -3,6 +3,8 @@ const { Customer, Profile, Review, Coupon } = require('../db/sequelize');
 const Product = require('../models/product');
 const { AppError, wrap } = require('../errors');
 const { adminOnly, intId } = require('../middleware');
+const { recomputeProductRating } = require('../services/ratings');
+const { parseCouponBody } = require('../services/coupon');
 
 // Пустые строки из форм сохраняются как null, чтобы не срабатывали валидаторы формата
 const blank = (v) => (v === '' || v === undefined ? null : v);
@@ -32,7 +34,9 @@ router.post('/reviews', adminOnly, wrap(async (req, res) => {
   if (!customer) throw new AppError(404, 'nf.customer');
   const product = await Product.findById(productId);
   if (!product) throw new AppError(404, 'nf.product');
-  res.status(201).json(await customer.createReview({ productId: String(product._id), sellerId: product.sellerId ?? null, rating, text }));
+  const review = await customer.createReview({ productId: String(product._id), sellerId: product.sellerId ?? null, rating, text });
+  await recomputeProductRating(product._id);
+  res.status(201).json(review);
 }));
 
 // Удаление отзыва доступно автору и администратору
@@ -40,15 +44,30 @@ router.delete('/reviews/:id', wrap(async (req, res) => {
   const review = await Review.findOne({ where: { id: intId(req.params.id) }, include: Customer });
   if (!review) throw new AppError(404, 'nf.review');
   if (req.user.role !== 'admin' && review.customer?.userId !== req.user.id) throw new AppError(403, 'auth.forbidden');
+  const productId = review.productId;
   await review.destroy();
+  await recomputeProductRating(productId);
   res.status(204).end();
 }));
 
 router.get('/coupons', wrap(async (req, res) => res.json(await Coupon.findAll())));
 
 router.post('/coupons', adminOnly, wrap(async (req, res) => {
-  const { code, discount } = req.body;
-  res.status(201).json(await Coupon.create({ code, discount }));
+  res.status(201).json(await Coupon.create(parseCouponBody(req.body)));
+}));
+
+// Изменение правил купона доступно только администратору
+router.put('/coupons/:id', adminOnly, wrap(async (req, res) => {
+  const coupon = await Coupon.findByPk(intId(req.params.id));
+  if (!coupon) throw new AppError(404, 'nf.coupon');
+  await coupon.update(parseCouponBody(req.body, coupon.toJSON()));
+  res.json(coupon);
+}));
+
+router.delete('/coupons/:id', adminOnly, wrap(async (req, res) => {
+  const count = await Coupon.destroy({ where: { id: intId(req.params.id) } });
+  if (!count) throw new AppError(404, 'nf.coupon');
+  res.status(204).end();
 }));
 
 // Выдача купона покупателю

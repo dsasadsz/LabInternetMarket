@@ -38,6 +38,8 @@ async function api(path, method = 'GET', body, opts = {}) {
   const headers = { 'Accept-Language': getLang() };
   if (!isFormData) headers['Content-Type'] = 'application/json';
   if (state.token && !opts.anonymous) headers.Authorization = 'Bearer ' + state.token;
+  if (opts.idempotencyKey) headers['Idempotency-Key'] = String(opts.idempotencyKey);
+  if (opts.headers) Object.assign(headers, opts.headers);
 
   pendingCount += 1;
   emitPending();

@@ -6,7 +6,8 @@
     "mongo:native": "node src/db/mongo-native.js",
     "test:api": "node scripts/test-api.js",
     "test:features": "node scripts/test-features.js",
-    "check:i18n": "node scripts/check-i18n.js"
+    "check:i18n": "node scripts/check-i18n.js",
+    "backfill:ratings": "node scripts/backfill-ratings.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -19,6 +20,8 @@
     "mongoose": "^8.5.0",
     "multer": "2.5.0",
     "mysql2": "^3.11.0",
+    "otplib": "^12.0.1",
+    "qrcode": "^1.5.4",
     "sequelize": "^6.37.3",
     "sharp": "0.33.5"
   },

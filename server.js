@@ -41,8 +41,11 @@ const corsOrigins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim
 app.use(cors({
   origin: corsOrigins.length ? corsOrigins : false,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Authorization', 'Content-Type', 'Accept-Language']
+  allowedHeaders: ['Authorization', 'Content-Type', 'Accept-Language', 'Idempotency-Key', 'X-Signature']
 }));
+
+// Webhook платежей монтируется до JSON-парсера: проверка подписи требует исходное тело запроса
+app.use('/api/payments/webhook', require('./src/routes/payments').webhookRouter);
 
 app.use(express.json({ limit: '100kb' }));
 app.use(express.static('public'));
@@ -52,8 +55,8 @@ app.use(language);
 app.get('/healthz', (req, res) => res.json({ ok: true }));
 
 // Общий лимит API и строгий лимит на вход, регистрацию и будущие auth-маршруты
-app.use('/api', createLimiter({ windowMs: 60000, max: 120 }));
-app.use(['/api/login', '/api/register', '/api/auth'], createLimiter({ windowMs: 15 * 60000, max: 10 }));
+app.use('/api', createLimiter({ windowMs: 60000, max: 120, skipMethods: ['GET'] }));
+app.use(['/api/login', '/api/register', '/api/auth'], createLimiter({ windowMs: 15 * 60000, max: 10, skipMethods: ['GET'] }));
 
 // Демонстрация бизнес-ошибок: возвращает ошибку с указанным кодом
 const demoCodes = [400, 401, 403, 404, 409, 422, 429, 500, 503];
@@ -73,14 +76,21 @@ app.use('/api/my', productsRouter.myRouter);
 app.use('/api/native/products', require('./src/routes/native-products'));
 
 // Заказы, корзина, поддержка, покупатели, отзывы и купоны требуют токен
-app.use(['/api/orders', '/api/cart', '/api/support', '/api/admin', '/api/customers', '/api/reviews', '/api/coupons'], auth);
+app.use(['/api/orders', '/api/cart', '/api/favorites', '/api/support', '/api/admin', '/api/customers', '/api/reviews', '/api/coupons', '/api/payments'], auth);
 const ordersRouter = require('./src/routes/orders');
 app.use('/api', ordersRouter.checkoutRouter);
 app.use('/api/orders', ordersRouter);
 app.use('/api/cart', require('./src/routes/cart').router);
+app.use('/api/favorites', require('./src/routes/favorites'));
 app.use('/api', require('./src/routes/support'));
 app.use('/api/admin', require('./src/routes/admin'));
 app.use('/api', require('./src/routes/customers'));
+app.use('/api', require('./src/routes/questions'));
+app.use('/api', require('./src/routes/payments').mainRouter);
+app.use('/api', require('./src/routes/returns'));
+app.use('/api', require('./src/routes/ledger'));
+app.use('/api', require('./src/routes/verification'));
+app.use('/api', require('./src/routes/subscribe'));
 
 // Неизвестные маршруты API
 app.use('/api', (req, res, next) => next(new AppError(404, 'err.route')));
@@ -116,7 +126,7 @@ app.use((err, req, res, next) => {
     status = 500; message = 'err.internal';
     console.error(err);
   }
-  const translated = t(message);
+  const translated = t(message, err.params || {});
   // Для браузерных запросов вне /api отдаем HTML-страницу, для API всегда JSON
   const acceptsHtml = (req.get('Accept') || '').includes('text/html');
   if (!req.path.startsWith('/api') && acceptsHtml) {
@@ -130,6 +140,9 @@ app.use((err, req, res, next) => {
   await mongoose.connect(process.env.MONGO_URL || 'mongodb://127.0.0.1:27017/shop', { serverSelectionTimeoutMS: 3000 })
     .then(() => console.log('MongoDB connected')).catch((e) => console.error('MongoDB:', e.message));
   await mysqlDb.init().then(() => console.log('MySQL connected')).catch((e) => console.error('MySQL:', e.message));
+  // Истекшие резервы корзины чистятся раз в минуту; доступность и без чистки не учитывает истекшие записи
+  const { cleanupExpiredReservations } = require('./src/routes/cart');
+  setInterval(() => { cleanupExpiredReservations().catch(() => {}); }, 60000).unref?.();
   // В production нужны настоящие миграции, вне его достаточно alter-синхронизации моделей
   await sequelize.sync(process.env.NODE_ENV === 'production' ? {} : { alter: true })
     .then(() => console.log('Sequelize ready')).catch((e) => console.error('Sequelize:', e.message));
