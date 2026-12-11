@@ -3,16 +3,7 @@ import { state, setState, subscribe } from '../core/state.js';
 import { t, getLang, LOCALES } from '../core/i18n.js';
 import { h } from '../core/dom.js';
 import { navigate } from '../core/router.js';
-
-const CHAT_ICON = '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-3-.4-4.2-1L3 20l1.1-5.3A8.5 8.5 0 1 1 21 11.5z"/>';
-
-function svgIcon(inner) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML = inner;
-  return svg;
-}
+import { icon } from '../ui/icons.js';
 
 function isMine(message) {
   const role = state.user?.role;
@@ -194,6 +185,11 @@ function mountSupportWidget(container) {
         lastDayLabel = '';
         elements?.messages.replaceChildren();
         appendMessages(data.items || [], { scroll: true });
+        if (!data.items?.length && elements) {
+          const greeting = { id: -2, senderRole: state.user?.role === 'admin' ? 'user' : 'admin', senderId: 0, text: t('support.greeting'), createdAt: new Date().toISOString() };
+          elements.messages.append(bubbleFor(greeting));
+          elements.messages.scrollTop = elements.messages.scrollHeight;
+        }
         failures = 0;
       } catch (e) {
         failures += 1;
@@ -225,10 +221,11 @@ function mountSupportWidget(container) {
     const fab = h('button', {
       class: 'support-fab',
       type: 'button',
+      dataset: { tour: 'support' },
       'aria-label': t('support.title'),
       'aria-expanded': String(open),
       onclick: () => { if (open) closePanel(); else openPanel(); }
-    }, svgIcon(CHAT_ICON), h('span', { class: 'support-badge', hidden: unreadLocal <= 0 }, String(unreadLocal)));
+    }, icon('chat'), h('span', { class: 'support-badge', hidden: unreadLocal <= 0 }, String(unreadLocal)));
 
     const messagesBox = state.token ? h('div', { class: 'support-messages' }) : buildGuestPanel();
     const textarea = h('textarea', {
@@ -261,7 +258,16 @@ function mountSupportWidget(container) {
       }
     }, t('auth.send'));
 
+    const quickBox = h('div', { class: 'support-quick' });
+    if (state.token) {
+      for (const key of ['support.quickOrder', 'support.quickReturns', 'support.quickDelivery']) {
+        const chip = h('button', { class: 'chip', type: 'button' }, t(key));
+        chip.addEventListener('click', () => sendText(t(key)));
+        quickBox.append(chip);
+      }
+    }
     const form = h('div', { class: 'support-form' },
+      quickBox,
       h('div', { class: 'support-form-row' }, textarea, sendBtn),
       counter
     );

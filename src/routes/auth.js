@@ -11,6 +11,10 @@ const { avatarUpload, saveAvatar, deleteUpload } = require('../upload');
 const { sellerRating } = require('../services/ratings');
 const { SOCIAL_IDS, demoSocialEnabled, providerList } = require('../auth/providers');
 const Product = require('../models/product');
+const { authenticator } = require('otplib');
+const QRCode = require('qrcode');
+
+authenticator.options = { window: 1 };
 
 const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const phoneRe = /^\+[1-9]\d{7,14}$/;
@@ -30,10 +34,112 @@ function publicUser(user) {
     provider: user.provider,
     phone: user.phone || null,
     showPurchases: Boolean(user.showPurchases),
+    sellerVerified: Boolean(user.sellerVerified),
+    totpEnabled: Boolean(user.totpEnabled),
     createdAt: user.createdAt
   };
 }
 
+// Временная блокировка входит после нескольких неверных попыток; в тестовом режиме отключена, чтобы сценарии не упирались в лимит
+function lockoutEnabled() {
+  return process.env.NODE_ENV !== 'test';
+}
+
+function lockoutThreshold() {
+  const parsed = parseInt(process.env.LOGIN_LOCKOUT_THRESHOLD, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 5;
+}
+
+function lockoutMinutes() {
+  const parsed = parseInt(process.env.LOGIN_LOCKOUT_MINUTES, 10);
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 15;
+}
+
+function supportEmail() {
+  return process.env.SUPPORT_EMAIL || 'admin@777.com';
+}
+
+async function assertNotLocked(user) {
+  if (!lockoutEnabled() || !user.lockedUntil) return;
+  if (new Date(user.lockedUntil).getTime() > Date.now()) {
+    throw new AppError(423, 'auth.locked', undefined, { email: supportEmail() });
+  }
+}
+
+async function noteFailedLogin(user) {
+  if (!lockoutEnabled()) return;
+  const count = (Number(user.failedLoginCount) || 0) + 1;
+  if (count >= lockoutThreshold()) {
+    const lockedUntil = new Date(Date.now() + lockoutMinutes() * 60000);
+    await user.update({ failedLoginCount: 0, lockedUntil });
+  } else {
+    await user.update({ failedLoginCount: count });
+  }
+  clearUserCache(user.id);
+}
+
+async function resetLoginFailures(user) {
+  if (!user.failedLoginCount && !user.lockedUntil) return;
+  await user.update({ failedLoginCount: 0, lockedUntil: null });
+  clearUserCache(user.id);
+}
+
+// Секрет TOTP хранится только в зашифрованном виде; ключ выводится из окружения
+function totpKey() {
+  return crypto.createHash('sha256').update(process.env.TOTP_ENCRYPTION_KEY || process.env.JWT_SECRET || 'dev-secret-change-me').digest();
+}
+
+function encryptTotpSecret(plain) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', totpKey(), iv);
+  const data = Buffer.concat([cipher.update(String(plain), 'utf8'), cipher.final()]);
+  return [iv.toString('hex'), cipher.getAuthTag().toString('hex'), data.toString('hex')].join(':');
+}
+
+function decryptTotpSecret(stored) {
+  const [ivHex, tagHex, dataHex] = String(stored || '').split(':');
+  if (!ivHex || !tagHex || !dataHex) return null;
+  const decipher = crypto.createDecipheriv('aes-256-gcm', totpKey(), Buffer.from(ivHex, 'hex'));
+  decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]).toString('utf8');
+}
+
+function hashRecoveryCode(code) {
+  return crypto.createHash('sha256').update(String(code).toUpperCase().replace(/[^A-Z0-9]/g, '')).digest('hex');
+}
+
+function generateRecoveryCodes() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const pickGroup = () => Array.from({ length: 4 }, () => alphabet[crypto.randomInt(alphabet.length)]).join('');
+  return Array.from({ length: 8 }, () => pickGroup() + '-' + pickGroup());
+}
+
+async function verifyTotpOrRecovery(user, rawCode) {
+  const code = String(rawCode || '').trim();
+  if (!code) return false;
+  let hashes = [];
+  try { hashes = JSON.parse(user.recoveryCodes || '[]'); } catch (e) { hashes = []; }
+  const recoveryIndex = hashes.indexOf(hashRecoveryCode(code));
+  if (recoveryIndex >= 0) {
+    hashes.splice(recoveryIndex, 1);
+    await user.update({ recoveryCodes: JSON.stringify(hashes) });
+    return true;
+  }
+  const secret = user.totpSecret ? decryptTotpSecret(user.totpSecret) : null;
+  if (!secret) return false;
+  try {
+    const delta = authenticator.check(code.replace(/\s/g, ''), secret);
+    return delta !== false && delta !== null && delta !== undefined;
+  } catch (e) {
+    return false;
+  }
+}
+
+// ЛР 9, пункт 1: POST /api/register. Шаги: проверка обязательных полей (400), формата email (400),
+// проверка, что email не занят (409), хэширование пароля bcrypt (пароль в открытом виде не хранится),
+// сохранение пользователя в MySQL через Sequelize и ответ 201 с JSON без пароля.
+// Защита от повышения прав: клиент может выбрать только customer или seller, значение admin игнорируется и
+// становится customer; администратор создается только на сервере функцией seedAdmin из ADMIN_EMAIL и ADMIN_PASSWORD.
 // Регистрация: роль принимается только customer или seller, все остальное становится customer
 router.post('/register', wrap(async (req, res) => {
   const { name, email, password } = req.body;
@@ -49,15 +155,95 @@ router.post('/register', wrap(async (req, res) => {
   res.status(201).json({ id: user.id, name: user.name, email: user.email, role: user.role });
 }));
 
-// Вход: для неверного email и неверного пароля возвращается одно и то же сообщение, заблокированным отвечаем 403 только после верного пароля
+// ЛР 9, пункт 2: POST /api/login. Ищет пользователя по email, сверяет пароль через bcrypt.compare и при успехе
+// выпускает JWT (signToken: id, name, email, role, срок 1 час, подпись секретом JWT_SECRET). Неверный email и неверный
+// пароль дают один и тот же ответ 401, чтобы нельзя было узнать, зарегистрирован ли email.
+// Вход: блокировка по числу неверных попыток проверяется до сверки пароля; для неверного email и пароля одно сообщение 401
 router.post('/login', wrap(async (req, res) => {
   const { email, password } = req.body;
   if (!email || !password) throw new AppError(400, 'auth.loginFields');
   const user = await User.findOne({ where: { email } });
-  if (!user || !user.password || !(await bcrypt.compare(password, user.password))) throw new AppError(401, 'auth.credentials');
+  if (!user) throw new AppError(401, 'auth.credentials');
+  await assertNotLocked(user);
+  if (!user.password || !(await bcrypt.compare(password, user.password))) {
+    await noteFailedLogin(user);
+    throw new AppError(401, 'auth.credentials');
+  }
   if (user.isBlocked) throw new AppError(403, 'auth.blocked');
+  await resetLoginFailures(user);
 
+  if (user.totpEnabled) {
+    const pendingToken = jwt.sign({ id: user.id, email: user.email, pending2fa: true }, SECRET, { expiresIn: '5m' });
+    return res.json({ requires2fa: true, pendingToken, user: { id: user.id, email: user.email } });
+  }
   res.json(signToken(user));
+}));
+
+// Второй шаг входа с 2FA: короткий pending-токен обменивается на полноценный JWT после верного кода
+router.post('/login/2fa', wrap(async (req, res) => {
+  const pendingToken = String(req.body.pendingToken || req.body.token || '');
+  if (!pendingToken) throw new AppError(401, 'auth.token');
+  let claims;
+  try {
+    claims = jwt.verify(pendingToken, SECRET);
+  } catch (e) {
+    throw new AppError(401, 'auth.token');
+  }
+  if (!claims.pending2fa || !claims.id) throw new AppError(401, 'auth.token');
+  const user = await User.findByPk(claims.id);
+  if (!user || !user.totpEnabled) throw new AppError(401, 'auth.token');
+  await assertNotLocked(user);
+  if (user.isBlocked) throw new AppError(403, 'auth.blocked');
+  if (!(await verifyTotpOrRecovery(user, req.body.code))) {
+    await noteFailedLogin(user);
+    throw new AppError(401, 'auth.code');
+  }
+  await resetLoginFailures(user);
+  res.json(signToken(user));
+}));
+
+// Настройка 2FA: секрет шифруется сразу, включается только после подтверждения кодом
+router.post('/me/2fa/setup', auth, wrap(async (req, res) => {
+  const user = await User.findByPk(req.user.id);
+  if (!user) throw new AppError(404, 'auth.userNotFound');
+  if (user.totpEnabled) throw new AppError(409, 'auth.2faState');
+  const secret = authenticator.generateSecret();
+  const account = user.email || user.name;
+  const otpauthUri = authenticator.keyuri(account, 'TechMarket', secret);
+  const qrDataUrl = await QRCode.toDataURL(otpauthUri, { margin: 1, width: 220 });
+  await user.update({ totpSecret: encryptTotpSecret(secret), recoveryCodes: null });
+  clearUserCache(user.id);
+  res.json({ secret, otpauthUri, qrDataUrl });
+}));
+
+router.post('/me/2fa/enable', auth, wrap(async (req, res) => {
+  const user = await User.findByPk(req.user.id);
+  if (!user) throw new AppError(404, 'auth.userNotFound');
+  if (user.totpEnabled) throw new AppError(409, 'auth.2faState');
+  if (!user.totpSecret) throw new AppError(400, 'auth.2faState');
+  if (!(await verifyTotpOrRecovery(user, req.body.code))) {
+    await noteFailedLogin(user);
+    throw new AppError(401, 'auth.code');
+  }
+  const recoveryCodes = generateRecoveryCodes();
+  await user.update({ totpEnabled: true, recoveryCodes: JSON.stringify(recoveryCodes.map(hashRecoveryCode)) });
+  await resetLoginFailures(user);
+  clearUserCache(user.id);
+  res.json({ enabled: true, recoveryCodes });
+}));
+
+router.post('/me/2fa/disable', auth, wrap(async (req, res) => {
+  const user = await User.findByPk(req.user.id);
+  if (!user) throw new AppError(404, 'auth.userNotFound');
+  if (!user.totpEnabled) throw new AppError(400, 'auth.2faState');
+  if (!(await verifyTotpOrRecovery(user, req.body.code))) {
+    await noteFailedLogin(user);
+    throw new AppError(401, 'auth.code');
+  }
+  await user.update({ totpEnabled: false, totpSecret: null, recoveryCodes: null });
+  await resetLoginFailures(user);
+  clearUserCache(user.id);
+  res.json({ enabled: false });
 }));
 
 // Список провайдеров входа и их режим для интерфейса
@@ -173,6 +359,7 @@ router.get('/users/:id/public', wrap(async (req, res) => {
     body.seller = {
       ratingAvg: ratings?.ratingAvg ?? null,
       ratingCount: ratings?.ratingCount || 0,
+      verified: Boolean(user.sellerVerified),
       productCount: await Product.countDocuments({ sellerId: user.id, status: 'active' })
     };
   }
@@ -216,6 +403,7 @@ router.get('/users/:id/public', wrap(async (req, res) => {
   return res.json(body);
 }));
 
+// ЛР 9, маршрут GET /api/profile: доступен любому вошедшему пользователю; без токена 401, с токеном customer 200
 // Профиль текущего пользователя, совместимый с лабораторной работой 9
 router.get('/profile', auth, wrap(async (req, res) => {
   const user = await User.findByPk(req.user.id, { attributes: ['id', 'name', 'email', 'role', 'createdAt'] });

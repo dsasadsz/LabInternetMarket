@@ -1,5 +1,10 @@
-// CRUD для коллекции native_products через драйвер mongodb без Mongoose.
-// Используется то же подключение, что открыто для Mongoose.
+// ЛР 7, тема 6.6 (Express и MongoDB) и ЛР 8 (ручная валидация).
+// Суть: маршруты Express вызывают методы драйвера mongodb напрямую (insertOne, find, findOne, updateOne,
+// deleteOne), без схемы Mongoose. Коллекция native_products лежит в той же базе, соединение берется
+// из mongoose.connection.db, поэтому отдельный MongoClient не нужен.
+// Так как схемы нет, правила проверки (название, цена, категория) описаны вручную в parse(),
+// а неверный ObjectId превращается в ошибку 400 функцией objectId().
+// Доступ: чтение открыто всем, POST/PUT/DELETE только admin (ЛР 9, adminOnly).
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const { AppError, wrap } = require('../errors');

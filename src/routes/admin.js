@@ -9,6 +9,7 @@ const { sellerRating } = require('../services/ratings');
 const { withItems } = require('./orders');
 const { enrich } = require('./products');
 const { logAudit } = require('../services/audit');
+const { STATUSES } = require('../services/orderStatus');
 
 const adminOnly = [auth, authorize('admin')];
 const ROLES = ['admin', 'customer', 'seller'];
@@ -35,7 +36,7 @@ router.get('/users', wrap(async (req, res) => {
   }
   const { count, rows } = await User.findAndCountAll({
     where,
-    attributes: ['id', 'name', 'email', 'phone', 'role', 'provider', 'avatarUrl', 'isBlocked', 'createdAt', 'lastSeenAt'],
+    attributes: ['id', 'name', 'email', 'phone', 'role', 'provider', 'avatarUrl', 'isBlocked', 'sellerVerified', 'failedLoginCount', 'lockedUntil', 'createdAt', 'lastSeenAt'],
     order: [['id', 'DESC']],
     limit,
     offset: (page - 1) * limit
@@ -106,10 +107,16 @@ router.patch('/users/:id', wrap(async (req, res) => {
     if (!['customer', 'seller'].includes(user.role)) throw new AppError(403, 'auth.forbidden');
     updates.role = req.body.role;
   }
+  if (req.body.unlock !== undefined) {
+    if (req.body.unlock !== true) throw new AppError(422, 'err.validation', ['v.type']);
+    updates.failedLoginCount = 0;
+    updates.lockedUntil = null;
+  }
   if (!Object.keys(updates).length) throw new AppError(422, 'err.validation', ['v.type']);
 
   await user.update(updates);
   clearUserCache(user.id);
+  if (req.body.unlock) await logAudit(req.user.id, 'user.unlock', user.id);
   if (updates.isBlocked !== undefined) await logAudit(req.user.id, updates.isBlocked ? 'user.block' : 'user.unblock', user.id);
   if (updates.role !== undefined) await logAudit(req.user.id, 'user.role', `${user.id}:${updates.role}`);
   const plainUser = user.toJSON();
@@ -121,7 +128,7 @@ router.get('/orders', wrap(async (req, res) => {
   const { page, limit } = parsePage(req.query);
   const clauses = [];
   const params = [];
-  if (['new', 'paid', 'shipped'].includes(req.query.status)) {
+  if (STATUSES.includes(req.query.status)) {
     clauses.push('status = ?');
     params.push(req.query.status);
   }
@@ -171,7 +178,7 @@ router.get('/stats', wrap(async (req, res) => {
     pool.query('SELECT COUNT(*) AS cnt FROM orders').then(([rows]) => Number(rows[0].cnt))
   ]);
   const [revenueRows] = await pool.query(
-    "SELECT COALESCE(SUM(total), 0) AS revenue FROM orders WHERE status IN ('paid', 'shipped') AND created_at >= DATE_FORMAT(CURDATE(), '%Y-%m-01')"
+    "SELECT COALESCE(SUM(total), 0) AS revenue FROM orders WHERE status IN ('paid', 'shipped', 'delivered') AND created_at >= DATE_FORMAT(CURDATE(), '%Y-%m-01')"
   );
   const revenueRow = revenueRows[0];
   const [daily] = await pool.query(
@@ -179,8 +186,25 @@ router.get('/stats', wrap(async (req, res) => {
      FROM orders WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)
      GROUP BY DATE(created_at) ORDER BY day`
   );
+  const [[trendRow]] = await pool.query(
+    `SELECT
+       COALESCE(SUM(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) AND status <> 'cancelled' THEN total ELSE 0 END), 0) AS revenueCurrent,
+       COALESCE(SUM(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY) AND created_at < DATE_SUB(CURDATE(), INTERVAL 6 DAY) AND status <> 'cancelled' THEN total ELSE 0 END), 0) AS revenuePrevious,
+       COUNT(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) THEN 1 END) AS ordersCurrent,
+       COUNT(CASE WHEN created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY) AND created_at < DATE_SUB(CURDATE(), INTERVAL 6 DAY) THEN 1 END) AS ordersPrevious
+     FROM orders WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 13 DAY)`
+  );
+  const pctChange = (current, previous) => {
+    const prev = Number(previous) || 0;
+    if (!prev) return null;
+    return Math.round(((Number(current) - prev) / prev) * 1000) / 10;
+  };
   res.json({
     counts: { users, sellers, products, orders: ordersCount, revenueMonth: Number(revenueRow.revenue) },
+    trend: {
+      revenuePct: pctChange(trendRow?.revenueCurrent, trendRow?.revenuePrevious),
+      ordersPct: pctChange(trendRow?.ordersCurrent, trendRow?.ordersPrevious)
+    },
     daily: daily.map((d) => ({
       date: typeof d.day === 'string' ? d.day : d.day.toISOString().slice(0, 10),
       orders: Number(d.orders),

@@ -3,12 +3,44 @@ services:
     image: mongo:7
     ports: ["27017:27017"]
     volumes: [mongo-data:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
   mysql:
     image: mysql:8
     environment:
       MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
     ports: ["3306:3306"]
     volumes: [mysql-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-uroot"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  app:
+    build: .
+    ports: ["3000:3000"]
+    environment:
+      PORT: 3000
+      NODE_ENV: ${NODE_ENV:-production}
+      DEMO_SOCIAL: ${DEMO_SOCIAL:-true}
+      MONGO_URL: mongodb://mongo:27017/shop
+      MYSQL_HOST: mysql
+      MYSQL_USER: ${MYSQL_USER:-root}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-}
+      JWT_SECRET: ${JWT_SECRET:-change-me-dev}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@shop.kz}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin123!}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    volumes: [uploads-data:/app/uploads]
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
 volumes:
   mongo-data:
   mysql-data:

@@ -1,12 +1,12 @@
 :root {
   --bg: #f5f6fa; --surface: #ffffff; --surface-2: #f0f1f7; --ink: #181a2a; --muted: #6b6f86; --line: #e3e5ef;
-  --accent: #4f46e5; --accent-ink: #ffffff; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --ok: #138a72; --ok-soft: #e0f5ef;
+  --accent: #2563eb; --accent-ink: #ffffff; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --ok: #138a72; --ok-soft: #e0f5ef;
   --err: #d6334f; --err-soft: #fde8ec; --warn-soft: #fff1dc; --warn: #b26a00; --shadow: 0 10px 30px rgba(24, 26, 42, .08);
-  --hero-a: #1f2140; --hero-b: #4f46e5;
+  --hero-a: #1e3a8a; --hero-b: #2563eb;
 }
 :root[data-theme="dark"] {
   --bg: #0f1120; --surface: #181b30; --surface-2: #20243d; --ink: #eceefb; --muted: #9b9fbb; --line: #2b3050;
-  --accent: #818cf8; --accent-ink: #0f1120; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --ok: #4fd1b0; --ok-soft: #14332e;
+  --accent: #60a5fa; --accent-ink: #0f1120; --accent-soft: color-mix(in srgb, var(--accent) 13%, var(--surface)); --ok: #4fd1b0; --ok-soft: #14332e;
   --err: #ff7a90; --err-soft: #3a1823; --warn-soft: #3a2c12; --warn: #ffb74d; --shadow: 0 10px 30px rgba(0, 0, 0, .35);
-  --hero-a: #14162b; --hero-b: #2f2c7a;
+  --hero-a: #172554; --hero-b: #1d4ed8;
 }

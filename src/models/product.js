@@ -1,3 +1,15 @@
+// ЛР 7, темы 6.7-6.8 (Mongoose, определение схемы) и ЛР 8, задание 1 (валидация моделей).
+// Суть: mongoose.Schema описывает структуру документа товара в коллекции MongoDB, а mongoose.model
+// создает класс Product с методами CRUD (используется в src/routes/products.js).
+// Виды валидации, примененные в схеме:
+//   required            обязательные поля (name, description, price, category)
+//   min / minlength / maxlength   границы числа и длины строки (price >= 1, название 2-100 символов)
+//   enum                допустимые значения (category, status)
+//   validate (собственный validator)   целое число для stock, не более 5 картинок, oldPrice больше price
+//   trim, default       нормализация и значения по умолчанию
+// В message каждого правила стоит ключ из src/messages.js: общий обработчик в server.js превращает
+// ValidationError в ответ 422 со списком details на языке пользователя.
+
 const mongoose = require('mongoose');
 
 function localizedText(message, min, max) {
@@ -26,9 +38,26 @@ const localizedDescription = new mongoose.Schema({
 const schema = new mongoose.Schema({
   name: { type: localized, required: [true, 'v.required'] },
   description: { type: localizedDescription, required: [true, 'v.required'] },
-  price: { type: Number, required: [true, 'v.required'], min: [1, 'v.product.price'] },
+  price: { type: Number, required: [true, 'v.required'], min: [1, 'v.product.price'], index: true },
   stock: { type: Number, default: 0, min: [0, 'v.product.stock'], validate: { validator: Number.isInteger, message: 'v.product.stock' } },
   category: { type: String, required: [true, 'v.required'], enum: { values: ['phones', 'laptops', 'accessories'], message: 'v.product.category' }, index: true },
+  brand: { type: String, trim: true, default: '', index: true },
+  oldPrice: {
+    type: Number,
+    default: null,
+    validate: {
+      validator: function (v) { return v === null || v === undefined || v > this.price; },
+      message: 'v.product.oldPrice'
+    }
+  },
+  specs: {
+    type: Map,
+    of: String,
+    default: new Map(),
+    validate: { validator: (v) => !v || v.size <= 30, message: 'v.product.specs' }
+  },
+  ratingAvg: { type: Number, default: null, index: true },
+  ratingCount: { type: Number, default: 0, min: [0, 'v.product.rating'] },
   images: {
     type: [String],
     default: [],

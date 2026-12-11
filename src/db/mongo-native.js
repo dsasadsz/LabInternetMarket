@@ -1,4 +1,12 @@
-// Пример работы с MongoDB через официальный драйвер, без Mongoose.
+// ЛР 7, глава 6 (темы 6.1-6.5): работа с MongoDB через официальный драйвер mongodb, без Mongoose.
+// Суть: MongoClient открывает соединение, db().collection() возвращает коллекцию, а CRUD выполняют
+// методы коллекции. Здесь они показаны по порядку на отдельной базе shop_native, чтобы не трогать каталог:
+//   6.1 подключение      MongoClient + connect() + close() в конце
+//   6.2 добавление       insertOne (один документ, возвращает insertedId) и insertMany (несколько сразу)
+//   6.3 получение        find(фильтр).toArray() и findOne({ _id }); оператор $lt это "меньше"
+//   6.5 обновление       updateOne с оператором $set меняет только указанные поля
+//   6.4 удаление         deleteOne по _id и deleteMany({}) для очистки коллекции
+// Эти же операции работают по HTTP в src/routes/native-products.js (тема 6.6, Express и MongoDB).
 // Запуск: npm run mongo:native
 const { MongoClient } = require('mongodb');
 

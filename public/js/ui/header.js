@@ -1,26 +1,15 @@
 import { h } from '../core/dom.js';
 import { state, subscribe, clearSession } from '../core/state.js';
-import { t, setLang, getLang } from '../core/i18n.js';
+import { t, setLang, getLang, pick, money } from '../core/i18n.js';
+import { api } from '../core/api.js';
+import { getGuestCart } from '../core/cart.js';
+import { skeletonText } from './skeleton.js';
 import {
-  ACCENT_PRESETS, BG_PRESETS, getAppearance, setMode, setAccent, setBackground,
-  resetAppearance, toggleTheme, withThemeTransition, initSystemThemeListener, prefersReducedMotion
+  toggleTheme, withThemeTransition, initSystemThemeListener, prefersReducedMotion
 } from '../core/theme.js';
 import { avatarElement } from './avatar.js';
 import { navigate } from '../core/router.js';
-
-const CART_ICON = '<circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2.5 3h2.2l2.5 12.2a2 2 0 0 0 2 1.6h8.4a2 2 0 0 0 2-1.6L21 7H6"/>';
-const APPEARANCE_ICON = '<path d="M12 3s6 6.6 6 11a6 6 0 1 1-12 0c0-4.4 6-11 6-11z"/>';
-const SUN_ICON = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>';
-const MOON_ICON = '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>';
-
-function svgIcon(inner, cls) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('aria-hidden', 'true');
-  if (cls) svg.setAttribute('class', cls);
-  svg.innerHTML = inner;
-  return svg;
-}
+import { icon } from './icons.js';
 
 function closeMenu() {
   const menu = document.querySelector('.user-menu');
@@ -29,16 +18,8 @@ function closeMenu() {
   if (btn) btn.setAttribute('aria-expanded', 'false');
 }
 
-function closeAppearance() {
-  const pop = document.querySelector('.appearance-popover');
-  const btn = document.querySelector('[data-appearance-btn]');
-  if (pop) pop.hidden = true;
-  if (btn) btn.setAttribute('aria-expanded', 'false');
-}
-
-// Шапка приложения: навигация, корзина, внешний вид, язык с ползунком, тема и меню пользователя
+// Шапка приложения: навигация, корзина, язык с ползунком, тема и меню пользователя
 function mountHeader(container, { onLanguageChange } = {}) {
-  let appearanceOpen = false;
   let animatePill = false;
 
   function positionLangPill() {
@@ -55,103 +36,223 @@ function mountHeader(container, { onLanguageChange } = {}) {
     }
   }
 
-  function refreshAppearanceUI() {
-    const appearance = getAppearance();
-    container.querySelectorAll('[data-mode-btn]').forEach((btn) => {
-      const on = btn.dataset.modeBtn === appearance.mode;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-pressed', String(on));
-    });
-    container.querySelectorAll('[data-accent-value]').forEach((btn) => {
-      const on = appearance.accent === btn.dataset.accentValue;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-pressed', String(on));
-    });
-    container.querySelectorAll('[data-bg-value]').forEach((btn) => {
-      const on = appearance.bg === btn.dataset.bgValue;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-pressed', String(on));
-    });
-    const accentInput = container.querySelector('[data-accent-custom]');
-    if (accentInput && appearance.accent) accentInput.value = appearance.accent;
-    const bgInput = container.querySelector('[data-bg-custom]');
-    if (bgInput) bgInput.value = appearance.bg || (appearance.resolved === 'dark' ? '#0f172a' : '#ffffff');
-    const bgSwatches = container.querySelector('[data-bg-swatches]');
-    if (bgSwatches && bgSwatches.dataset.resolved !== appearance.resolved) {
-      bgSwatches.dataset.resolved = appearance.resolved;
-      bgSwatches.replaceChildren(...BG_PRESETS[appearance.resolved].map((preset) => bgSwatchButton(preset)));
+  // Глобальный поиск: подсказки с сервера, история в localStorage, навигация стрелками
+  let suggestSeq = 0;
+  let suggestItems = [];
+  let suggestActive = -1;
+  let suggestTimer = null;
+  let miniOpen = false;
+  let miniLoading = false;
+
+  function getSearchHistory() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem('searchHistory') || '[]');
+      return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+    } catch (e) {
+      return [];
     }
   }
 
-  function bgSwatchButton(preset) {
-    return h('button', {
-      class: 'swatch swatch-' + preset.id,
-      type: 'button',
-      'aria-label': t('appearance.bg.' + preset.id),
-      'aria-pressed': 'false',
-      dataset: { bgValue: preset.value },
-      onclick: () => { setBackground(preset.value); refreshAppearanceUI(); }
-    });
+  function pushSearchHistory(q) {
+    const clean = String(q || '').trim();
+    if (!clean) return;
+    const next = [clean, ...getSearchHistory().filter((x) => x !== clean)].slice(0, 8);
+    try {
+      localStorage.setItem('searchHistory', JSON.stringify(next));
+    } catch (e) { /* история не критична */ }
   }
 
-  function buildAppearancePopover() {
-    const modeGroup = h('div', { class: 'mode-group', role: 'group', 'aria-label': t('appearance.mode') },
-      ['light', 'dark', 'system'].map((mode) => h('button', {
-        type: 'button',
-        dataset: { modeBtn: mode },
-        'aria-pressed': 'false',
-        onclick: (e) => {
-          withThemeTransition(() => { setMode(mode); refreshAppearanceUI(); }, e.currentTarget);
+  function buildSearch() {
+    const input = h('input', {
+      id: 'global-search',
+      class: 'search-input',
+      type: 'search',
+      role: 'combobox',
+      'aria-expanded': 'false',
+      'aria-controls': 'search-suggest',
+      'aria-autocomplete': 'list',
+      'aria-label': t('cat.search'),
+      placeholder: t('cat.search'),
+      autocomplete: 'off'
+    });
+    const list = h('div', { id: 'search-suggest', class: 'suggest-list', role: 'listbox', hidden: true });
+    const wrap = h('form', { class: 'search-wrap', role: 'search', dataset: { tour: 'search' } },
+      h('span', { class: 'search-icon', 'aria-hidden': 'true' }, icon('search')),
+      input,
+      list
+    );
+
+    function hideSuggest() {
+      list.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+      suggestActive = -1;
+    }
+    function setActive(index) {
+      suggestActive = suggestItems.length ? ((index % suggestItems.length) + suggestItems.length) % suggestItems.length : -1;
+      list.querySelectorAll('.suggest-item').forEach((el, i) => {
+        el.classList.toggle('active', i === suggestActive);
+        el.setAttribute('aria-selected', String(i === suggestActive));
+      });
+      if (suggestActive >= 0) {
+        input.setAttribute('aria-activedescendant', 'suggest-opt-' + suggestActive);
+        list.querySelectorAll('.suggest-item')[suggestActive]?.scrollIntoView({ block: 'nearest' });
+      } else {
+        input.removeAttribute('aria-activedescendant');
+      }
+    }
+    function selectSuggestion(index) {
+      const item = suggestItems[index];
+      if (!item) return;
+      if (item.history) {
+        submitSearch(item.history);
+        return;
+      }
+      pushSearchHistory(input.value.trim() || pick(item.name));
+      hideSuggest();
+      navigate('/product/' + item.id);
+    }
+    function submitSearch(value) {
+      const q = String(value || '').trim();
+      if (!q) return;
+      pushSearchHistory(q);
+      hideSuggest();
+      navigate('/catalog?q=' + encodeURIComponent(q));
+    }
+    function showHistory() {
+      const history = getSearchHistory();
+      suggestItems = history.map((q) => ({ history: q }));
+      suggestActive = -1;
+      if (!history.length) {
+        list.hidden = true;
+        return;
+      }
+      list.replaceChildren(
+        h('div', { class: 'suggest-caption' }, t('header.searchHistory')),
+        ...history.map((q, i) => h('button', {
+          class: 'suggest-item',
+          type: 'button',
+          role: 'option',
+          id: 'suggest-opt-' + i,
+          'aria-selected': 'false',
+          onclick: () => submitSearch(q)
+        }, h('span', { class: 'search-icon suggest-icon' }, icon('clock')), h('span', { class: 'suggest-name' }, q)))
+      );
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+    }
+    async function fetchSuggest() {
+      const q = input.value.trim();
+      if (!q) {
+        showHistory();
+        return;
+      }
+      const seq = ++suggestSeq;
+      try {
+        const items = await api('/products/suggest?q=' + encodeURIComponent(q));
+        if (seq !== suggestSeq) return;
+        // Шапка могла перерисоваться во время запроса, поэтому работаем с актуальными элементами
+        const currentInput = container.querySelector('#global-search');
+        const currentList = container.querySelector('#search-suggest');
+        if (!currentInput || !currentList || currentInput.value.trim() !== q) return;
+        suggestItems = items;
+        suggestActive = -1;
+        if (!items.length) {
+          currentList.hidden = true;
+          return;
         }
-      }, t('appearance.mode.' + mode)))
-    );
+        currentList.replaceChildren(...items.map((item, i) => {
+          const btn = h('button', {
+            class: 'suggest-item',
+            type: 'button',
+            role: 'option',
+            id: 'suggest-opt-' + i,
+            'aria-selected': 'false',
+            onclick: () => selectSuggestion(i)
+          });
+          if (item.image) {
+            const img = document.createElement('img');
+            img.src = item.image;
+            img.alt = '';
+            img.loading = 'lazy';
+            img.className = 'suggest-thumb';
+            btn.append(img);
+          } else {
+            btn.append(icon('package'));
+          }
+          btn.append(h('span', { class: 'suggest-name' }, pick(item.name)), h('span', { class: 'suggest-price' }, money(item.price)));
+          return btn;
+        }));
+        currentList.hidden = false;
+        currentInput.setAttribute('aria-expanded', 'true');
+      } catch (e) { /* подсказки не критичны, обычный поиск по Enter работает */ }
+    }
 
-    const accentSwatches = h('div', { class: 'swatches' },
-      ACCENT_PRESETS.map((preset) => h('button', {
-        class: 'swatch swatch-' + preset.id,
-        type: 'button',
-        'aria-label': t('appearance.accent.' + preset.id),
-        'aria-pressed': 'false',
-        dataset: { accentValue: preset.value },
-        onclick: () => { setAccent(preset.value); refreshAppearanceUI(); }
-      }))
-    );
-    const accentCustom = h('input', {
-      type: 'color', value: '#4f46e5',
-      'aria-label': t('appearance.custom'),
-      dataset: { accentCustom: '' },
-      onchange: (e) => { setAccent(e.target.value); refreshAppearanceUI(); },
-      oninput: (e) => { setAccent(e.target.value); refreshAppearanceUI(); }
+    wrap.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (suggestActive >= 0) selectSuggestion(suggestActive);
+      else submitSearch(input.value);
     });
-
-    const bgSwatches = h('div', { class: 'swatches swatches-bg', dataset: { bgSwatches: '', resolved: getAppearance().resolved } },
-      BG_PRESETS[getAppearance().resolved].map((preset) => bgSwatchButton(preset))
-    );
-    const bgCustom = h('input', {
-      type: 'color', value: getAppearance().resolved === 'dark' ? '#0f172a' : '#ffffff',
-      'aria-label': t('appearance.custom'),
-      dataset: { bgCustom: '' },
-      onchange: (e) => { setBackground(e.target.value); refreshAppearanceUI(); },
-      oninput: (e) => { setBackground(e.target.value); refreshAppearanceUI(); }
+    input.addEventListener('input', () => {
+      clearTimeout(suggestTimer);
+      suggestTimer = setTimeout(fetchSuggest, 200);
     });
+    input.addEventListener('focus', () => {
+      if (input.value.trim()) fetchSuggest();
+      else showHistory();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setActive(suggestActive + 1); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setActive(suggestActive - 1); }
+    });
+    wrap.addEventListener('focusout', (e) => {
+      if (!wrap.contains(e.relatedTarget)) hideSuggest();
+    });
+    return wrap;
+  }
 
-    const resetBtn = h('button', {
-      class: 'btn soft appearance-reset', type: 'button',
-      onclick: (e) => { withThemeTransition(() => { resetAppearance(); refreshAppearanceUI(); }, e.currentTarget); }
-    }, t('appearance.reset'));
-
-    return h('div', { class: 'appearance-popover', role: 'dialog', 'aria-label': t('appearance'), hidden: !appearanceOpen },
-      h('div', { class: 'appearance-title' }, t('appearance')),
-      h('span', { class: 'appearance-label' }, t('appearance.mode')),
-      modeGroup,
-      h('span', { class: 'appearance-label' }, t('appearance.accent')),
-      accentSwatches,
-      h('label', { class: 'custom-color' }, accentCustom, t('appearance.custom')),
-      h('span', { class: 'appearance-label' }, t('appearance.background')),
-      bgSwatches,
-      h('label', { class: 'custom-color' }, bgCustom, t('appearance.custom')),
-      resetBtn
-    );
+  async function loadMiniCart(panel) {
+    // Повторные mouseenter/focusin во время загрузки не плодят запросы, а прямой api('/cart') не перерисовывает всю шапку через setState
+    if (miniLoading) return;
+    miniLoading = true;
+    panel.innerHTML = skeletonText();
+    try {
+      let data;
+      if (state.token) {
+        data = await api('/cart');
+      } else {
+        const guest = getGuestCart();
+        const ids = Object.keys(guest);
+        const found = ids.length ? await api('/products?ids=' + encodeURIComponent(ids.join(',')) + '&limit=48') : { items: [] };
+        const byId = new Map((found.items || []).map((p) => [p._id, p]));
+        const guestItems = ids.map((id) => {
+          const p = byId.get(id);
+          return { productId: id, title: p?.name || null, price: p?.price || 0, quantity: guest[id] };
+        });
+        data = { items: guestItems, subtotal: guestItems.reduce((s, i) => s + i.price * i.quantity, 0), count: guestItems.reduce((s, i) => s + i.quantity, 0) };
+      }
+      // Шапка могла перерисоваться во время запроса, рендерим в актуальную панель
+      panel = container.querySelector('.mini-cart-panel') || panel;
+      if (miniOpen) panel.hidden = false;
+      if (!data?.items?.length) {
+        panel.replaceChildren(h('p', { class: 'empty' }, t('cart.empty')));
+        miniLoading = false;
+        return;
+      }
+      panel.replaceChildren(
+        ...data.items.map((item) => h('div', { class: 'mini-cart-item' },
+          h('span', null, `${pick(item.title)} × ${item.quantity}`),
+          h('b', null, money(item.price * item.quantity))
+        )),
+        h('div', { class: 'mini-cart-item' }, h('b', null, t('cart.total')), h('b', null, money(data.subtotal))),
+        h('a', { class: 'btn', href: '#/cart', onclick: () => { miniOpen = false; panel.hidden = true; } }, t('ord.create'))
+      );
+      miniLoading = false;
+    } catch (e) {
+      panel = container.querySelector('.mini-cart-panel') || panel;
+      panel.replaceChildren(h('p', { class: 'muted' }, t('net.failed')));
+      miniLoading = false;
+    }
   }
 
   function render() {
@@ -163,37 +264,43 @@ function mountHeader(container, { onLanguageChange } = {}) {
       h('span', null, t('brand'))
     );
     const nav = h('nav', { class: 'main-nav', 'aria-label': t('brand') },
-      h('a', { href: '#/' }, t('nav.catalog')),
+      h('a', { href: '#/catalog' }, t('nav.catalog')),
       h('a', { href: '#/orders' }, t('nav.orders'))
     );
+
+    const favBtn = h('a', {
+      class: 'icon-btn', href: '#/favorites', dataset: { tour: 'favorites' },
+      'aria-label': t('favorites.title'), title: t('favorites.title')
+    }, icon('heart'));
+    if (state.favorites.length > 0) {
+      favBtn.append(h('span', { class: 'cart-badge' }, String(state.favorites.length)));
+    }
+
+    const compareBtn = h('a', {
+      class: 'icon-btn', href: '#/compare', dataset: { tour: 'compare' },
+      'aria-label': t('compare.title'), title: t('compare.title')
+    }, icon('compare'));
+    if (state.compare?.length > 0) {
+      compareBtn.append(h('span', { class: 'cart-badge' }, String(state.compare.length)));
+    }
 
     const cartBtn = h('a', {
       class: 'icon-btn', href: '#/cart',
       'aria-label': t('nav.cart'), title: t('nav.cart')
-    }, svgIcon(CART_ICON));
+    }, icon('cart'));
     if (state.cartCount > 0) {
       cartBtn.append(h('span', { class: 'cart-badge' }, String(state.cartCount)));
     }
+    const miniPanel = h('div', { class: 'mini-cart-panel', hidden: true });
+    const cartWrap = h('div', { class: 'mini-cart-wrap', dataset: { tour: 'cart' } }, cartBtn, miniPanel);
+    const openMini = () => { miniOpen = true; miniPanel.hidden = false; loadMiniCart(miniPanel); };
+    const closeMini = () => { miniOpen = false; miniPanel.hidden = true; };
+    cartWrap.addEventListener('mouseenter', openMini);
+    cartWrap.addEventListener('mouseleave', closeMini);
+    cartWrap.addEventListener('focusin', openMini);
+    cartWrap.addEventListener('focusout', (e) => { if (!cartWrap.contains(e.relatedTarget)) closeMini(); });
 
-    const popover = buildAppearancePopover();
-    const appearanceBtn = h('button', {
-      class: 'icon-btn', type: 'button',
-      'aria-haspopup': 'dialog', 'aria-expanded': String(appearanceOpen),
-      'aria-label': t('appearance'), title: t('appearance'),
-      dataset: { appearanceBtn: '' },
-      onclick: () => {
-        appearanceOpen = !appearanceOpen;
-        popover.hidden = !appearanceOpen;
-        appearanceBtn.setAttribute('aria-expanded', String(appearanceOpen));
-        if (appearanceOpen) {
-          refreshAppearanceUI();
-          popover.querySelector('[data-mode-btn]')?.focus();
-        }
-      }
-    }, svgIcon(APPEARANCE_ICON));
-    const appearanceWrap = h('div', { class: 'appearance-wrap' }, appearanceBtn, popover);
-
-    const langGroup = h('div', { class: 'lang', role: 'group', 'aria-label': 'Language' },
+    const langGroup = h('div', { class: 'lang', role: 'group', 'aria-label': 'Language', dataset: { tour: 'language' } },
       h('span', { class: 'lang-pill', 'aria-hidden': 'true' })
     );
     for (const code of ['kk', 'ru', 'en']) {
@@ -217,10 +324,10 @@ function mountHeader(container, { onLanguageChange } = {}) {
     }
 
     const themeBtn = h('button', {
-      class: 'icon-btn', type: 'button',
+      class: 'icon-btn', type: 'button', dataset: { tour: 'theme' },
       'aria-label': t('theme'), title: t('theme'),
       onclick: (e) => { withThemeTransition(() => toggleTheme(), e.currentTarget); }
-    }, svgIcon(SUN_ICON, 'i-sun'), svgIcon(MOON_ICON, 'i-moon'));
+    }, icon('sun', 'i-sun'), icon('moon', 'i-moon'));
 
     let userArea;
     if (user) {
@@ -228,13 +335,14 @@ function mountHeader(container, { onLanguageChange } = {}) {
       const addItem = (node) => { node.addEventListener('click', closeMenu); menu.append(node); };
       addItem(h('a', { href: '#/account', role: 'menuitem' }, t('nav.account')));
       addItem(h('a', { href: '#/orders', role: 'menuitem' }, t('nav.orders')));
+      addItem(h('a', { href: '#/settings', role: 'menuitem' }, t('cabinet.settings')));
       if (user.role === 'seller') addItem(h('a', { href: '#/seller', role: 'menuitem' }, t('nav.seller')));
       if (user.role === 'admin') addItem(h('a', { href: '#/admin/users', role: 'menuitem' }, t('nav.admin')));
       const logoutBtn = h('button', { type: 'button', role: 'menuitem' }, t('acc.logout'));
       logoutBtn.addEventListener('click', () => {
         closeMenu();
         clearSession();
-        navigate('/');
+        navigate('/catalog');
       });
       menu.append(logoutBtn);
 
@@ -249,33 +357,55 @@ function mountHeader(container, { onLanguageChange } = {}) {
         }
       }, user.name, h('span', { class: 'chev', 'aria-hidden': 'true' }, '▾'));
 
-      userArea = h('div', { class: 'user-wrap' },
+      userArea = h('div', { class: 'user-wrap', dataset: { tour: 'account' } },
         avatarElement(user, () => navigate('/account')),
         h('div', { class: 'dropdown-wrap' }, menuBtn, menu)
       );
     } else {
-      userArea = h('a', { class: 'btn signin-link', href: '#/login' }, t('acc.signin'));
+      userArea = h('a', { class: 'btn signin-link', href: '#/login', dataset: { tour: 'account' } }, t('acc.signin'));
     }
 
-    const tools = h('div', { class: 'top-tools' }, cartBtn, appearanceWrap, langGroup, themeBtn, userArea);
-    container.append(h('div', { class: 'wrap top-row' }, brand, nav, tools));
-    refreshAppearanceUI();
+    const search = buildSearch();
+    const topTools = h('div', { class: 'top-tools' }, langGroup, themeBtn);
+    const mainTools = h('div', { class: 'top-tools' }, favBtn, compareBtn, cartWrap, userArea);
+    const bottomNav = h('nav', { class: 'bottom-nav', 'aria-label': t('brand') },
+      h('a', { href: '#/catalog' }, icon('home'), h('span', null, t('nav.catalog'))),
+      h('button', {
+        type: 'button',
+        onclick: () => {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          container.querySelector('#global-search')?.focus();
+        }
+      }, icon('search'), h('span', null, t('cat.search'))),
+      h('a', { href: '#/favorites' }, icon('heart'), h('span', null, t('favorites.title'))),
+      h('a', { href: '#/cart' }, icon('cart'), h('span', null, t('nav.cart'))),
+      h('a', { href: state.token ? '#/account' : '#/login' }, icon('user'), h('span', null, t('nav.account')))
+    );
+    container.append(
+      h('div', { class: 'top-strip' },
+        h('div', { class: 'wrap top-strip-row' },
+          h('span', { class: 'top-strip-note' }, t('header.deliveryNote')),
+          topTools
+        )
+      ),
+      h('div', { class: 'wrap top-row' }, brand, nav, search, mainTools),
+      bottomNav
+    );
     requestAnimationFrame(positionLangPill);
   }
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest?.('.user-wrap')) closeMenu();
-    if (!e.target.closest?.('.appearance-wrap')) { appearanceOpen = false; closeAppearance(); }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeMenu(); appearanceOpen = false; closeAppearance(); }
+    if (e.key === 'Escape') closeMenu();
   });
   window.addEventListener('resize', positionLangPill);
-  initSystemThemeListener(() => refreshAppearanceUI());
+  initSystemThemeListener(() => {});
   subscribe(render);
   render();
 
   return { render };
 }
 
-export { mountHeader, closeMenu, closeAppearance };
+export { mountHeader, closeMenu };

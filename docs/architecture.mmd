@@ -4,15 +4,23 @@ flowchart LR
     PM["Postman / test-api.js / test-features.js"]
   end
 
+  subgraph Docker["Docker Compose"]
+    APP["app service<br/>Dockerfile node:20-slim"]
+  end
+
   subgraph Server["Node.js + Express (server.js)"]
     direction TB
     MW["Middleware<br/>helmet CSP, cors, json 100kb, language cookie,<br/>rate limiters, auth DB claims, authorize"]
     R0["routes/auth.js<br/>register, login, me, avatar, providers, social and phone demo<br/>src/auth/providers registry"]
-    R1["routes/products.js<br/>products CRUD multipart, reviews, my products and sales"]
+    R1["routes/products.js<br/>products CRUD multipart, reviews, related recommendations, my products and sales"]
     R2["routes/native-products.js<br/>native driver lab demo"]
-    R3["routes/orders.js<br/>orders, checkout transaction"]
-    R4["routes/cart.js<br/>cart_items"]
-    R5["routes/customers.js<br/>customers, profiles, legacy reviews, coupons"]
+    R3["routes/orders.js<br/>orders, order status machine, cancel, checkout transaction with in-transaction coupon consumption"]
+    R4["routes/cart.js<br/>cart_items, coupon preview, stock reservation TTL"]
+    R5["routes/customers.js<br/>customers, profiles, legacy reviews, coupons with rules"]
+    R8["routes/questions.js<br/>product Q&A, seller answer"]
+    R9["routes/payments.js + payments/providers<br/>pay with Idempotency-Key, signed webhooks, demo provider first"]
+    R10["routes/returns.js + ledger.js<br/>returns/disputes, commission ledger, payouts, sales CSV"]
+    R11["routes/verification.js + upload.js<br/>seller verification, private documents outside uploads"]
     R6["routes/support.js<br/>user thread and admin threads"]
     R7["routes/admin.js<br/>users, inspector, orders, products, stats, audit"]
     UP["src/upload.js<br/>multer memory, magic bytes, sharp to webp"]
@@ -21,14 +29,14 @@ flowchart LR
 
   subgraph Data["Data layer"]
     M[("MongoDB<br/>products multilingual, native_products")]
-    S[("MySQL shop_seq<br/>users, customers, profiles, reviews,<br/>coupons, customerCoupons, support_messages")]
-    Q[("MySQL shop_mysql<br/>orders, order_items, cart_items, audit_log")]
+    S[("MySQL shop_seq<br/>users with lockout and 2FA fields, customers, profiles, reviews,<br/>coupons with rules, customerCoupons, product_questions, support_messages")]
+    Q[("MySQL shop_mysql<br/>orders, order_items, order_status_history, cart_items with reserved_until,<br/>coupon_redemptions, payments, payment_events, return_requests, ledger_entries,<br/>seller_verifications, product_views, subscribers, audit_log")]
     F[("Uploads volume<br/>uploads/avatars, uploads/products webp")]
   end
 
   UI -- "HTTP JSON and multipart + JWT" --> MW
   PM -- "HTTP JSON + JWT" --> MW
-  MW --> R0 & R1 & R2 & R3 & R4 & R5 & R6 & R7
+  MW --> R0 & R1 & R2 & R3 & R4 & R5 & R6 & R7 & R8 & R9 & R10 & R11
   R0 -- "Sequelize" --> S
   R0 -- "avatar files" --> UP
   R1 -- "Mongoose, ratings SQL, review buyers in order_items" --> M
@@ -45,3 +53,4 @@ flowchart LR
   R7 -- "Sequelize and pool" --> Q
   UP --> F
   R0 & R1 & R3 & R4 & R5 & R6 & R7 -.-> EH
+  APP --> MW

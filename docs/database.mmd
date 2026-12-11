@@ -11,6 +11,12 @@ erDiagram
     string phone "unique, nullable, E.164"
     boolean showPurchases
     boolean isBlocked
+    boolean sellerVerified
+    int failedLoginCount
+    timestamp lockedUntil "nullable, login lockout"
+    string totpSecret "encrypted at rest, nullable"
+    boolean totpEnabled
+    string recoveryCodes "hashed, nullable"
     timestamp lastSeenAt
     timestamp createdAt
   }
@@ -39,7 +45,33 @@ erDiagram
   COUPON {
     int id PK
     string code UK
-    int discount "1 to 90"
+    decimal discount "percent 1 to 90 or fixed amount"
+    enum type "percent, fixed"
+    decimal minTotal "minimum eligible total"
+    timestamp startsAt "nullable"
+    timestamp endsAt "nullable"
+    string category "nullable, phones/laptops/accessories"
+    int maxUses "nullable total limit"
+    int perUserLimit "default 1"
+  }
+  COUPON_REDEMPTION {
+    int id PK
+    int coupon_id FK "shop_seq coupon id"
+    int user_id
+    int order_id FK
+    timestamp created_at
+  }
+  PRODUCT_QUESTION {
+    int id PK
+    string productId "MongoDB ObjectId"
+    int userId FK
+    int sellerId "copied from the product"
+    string question
+    string answer "nullable"
+    int answeredBy "nullable"
+    timestamp answeredAt "nullable"
+    enum status "pending, answered"
+    timestamp createdAt
   }
   CUSTOMER_COUPONS {
     int customerId FK
@@ -57,7 +89,7 @@ erDiagram
   ORDER {
     int id PK
     int user_id "user id from JWT"
-    enum status "new, paid, shipped"
+    enum status "new, paid, shipped, delivered, cancelled"
     decimal subtotal
     decimal discount
     decimal total
@@ -75,10 +107,87 @@ erDiagram
     decimal unit_price
     int quantity
   }
+  ORDER_STATUS_HISTORY {
+    int id PK
+    int order_id FK
+    string status
+    int actor_id "user or admin id, nullable for webhooks"
+    timestamp created_at
+  }
+  PAYMENT {
+    int id PK
+    int order_id FK
+    string provider "demo, kaspi, stripe"
+    enum status "pending, paid, failed, refunded"
+    decimal amount
+    string currency "default KZT"
+    string idempotency_key UK
+    string external_id "nullable"
+    timestamp created_at
+  }
+  PAYMENT_EVENT {
+    int id PK
+    string provider
+    string provider_event_id UK "with provider"
+    int payment_id FK "nullable"
+    text payload
+    timestamp processed_at "nullable"
+  }
   CART_ITEM {
     int user_id PK
     string product_id PK "MongoDB ObjectId"
     int quantity
+    timestamp reserved_until "nullable, TTL 15 min for logged-in carts"
+  }
+  RETURN_REQUEST {
+    int id PK
+    int order_item_id FK
+    int order_id FK
+    int buyer_id
+    int seller_id
+    string product_id
+    string reason
+    enum status "pending, seller_approved, seller_rejected, escalated, approved, rejected"
+    enum seller_decision "approve, reject nullable"
+    enum admin_decision "approve, reject nullable"
+    decimal amount
+    timestamp created_at
+  }
+  RETURN_MESSAGE {
+    int id PK
+    int return_id FK
+    int sender_id
+    enum sender_role "buyer, seller, admin"
+    string text
+    timestamp created_at
+  }
+  LEDGER_ENTRY {
+    int id PK
+    int seller_id
+    int order_id FK "nullable"
+    int order_item_id FK "nullable, unique with type"
+    int return_id FK "nullable"
+    enum type "sale, commission, refund, payout"
+    decimal amount "signed, balance is the sum"
+    timestamp created_at
+  }
+  SELLER_VERIFICATION {
+    int id PK
+    int user_id
+    enum status "pending, approved, rejected"
+    string comment "nullable"
+    string document_path "nullable, private dir outside uploads"
+    int reviewed_by "nullable"
+    timestamp created_at
+  }
+  PRODUCT_VIEW {
+    string product_id PK
+    int views
+  }
+  SUBSCRIBER {
+    int id PK
+    string email UK
+    timestamp created_at
   }
   AUDIT_LOG {
     int id PK
@@ -94,6 +203,11 @@ erDiagram
     number price
     number stock
     string category "phones, laptops, accessories"
+    string brand "indexed"
+    number oldPrice "optional, greater than price"
+    object specs "key to value, labels in i18n"
+    number ratingAvg "denormalized average"
+    number ratingCount "denormalized count"
     array images "up to 5 urls"
     int sellerId "users.id"
     enum status "active, hidden"
@@ -110,5 +224,15 @@ erDiagram
   USER ||--o{ ORDER : "places"
   USER ||--o{ AUDIT_LOG : "writes"
   ORDER ||--o{ ORDER_ITEM : "contains"
+  ORDER ||--o{ ORDER_STATUS_HISTORY : "history"
+  ORDER ||--o{ COUPON_REDEMPTION : "redeemed by"
+  ORDER ||--o{ PAYMENT : "paid by"
+  PAYMENT ||--o{ PAYMENT_EVENT : "webhook events"
+  USER ||--o{ PRODUCT_QUESTION : "asks"
+  COUPON ||--o{ COUPON_REDEMPTION : "used in"
   PRODUCT ||--o{ ORDER_ITEM : "ordered in"
   PRODUCT ||--o{ REVIEW : "reviewed in"
+  ORDER_ITEM ||--o{ RETURN_REQUEST : "returned as"
+  RETURN_REQUEST ||--o{ RETURN_MESSAGE : "messages"
+  ORDER ||--o{ LEDGER_ENTRY : "ledger"
+  RETURN_REQUEST ||--o{ LEDGER_ENTRY : "reversed by"

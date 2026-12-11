@@ -41,6 +41,9 @@ function makeUpload({ maxBytes, maxFiles }) {
 
 const avatarUpload = makeUpload({ maxBytes: AVATAR_MAX_BYTES, maxFiles: 1 });
 const productUpload = makeUpload({ maxBytes: IMAGE_MAX_BYTES, maxFiles: 5 });
+const DOCUMENT_MAX_BYTES = 5 * 1024 * 1024;
+const documentUpload = makeUpload({ maxBytes: DOCUMENT_MAX_BYTES, maxFiles: 1 });
+const PRIVATE_ROOT = path.join(__dirname, '..', 'private');
 
 async function saveProcessed(buffer, subdir) {
   const dir = path.join(UPLOADS_ROOT, subdir);
@@ -91,7 +94,33 @@ async function deleteUpload(url, subdir) {
   await fs.unlink(path.join(UPLOADS_ROOT, subdir, name)).catch(() => {});
 }
 
+// Документы верификации: PDF или изображение по магическим байтам, хранятся вне публичной папки uploads
+function documentMagic(buffer) {
+  if (!buffer || buffer.length < 5) return null;
+  if (buffer.toString('ascii', 0, 5) === '%PDF-') return { ext: '.pdf', type: 'application/pdf' };
+  const image = magicType(buffer);
+  if (image) return { ext: '.' + image, type: 'image/' + (image === 'jpeg' ? 'jpeg' : image) };
+  return null;
+}
+
+async function saveVerificationDocument(file) {
+  if (!file) throw new AppError(400, 'verification.document');
+  const kind = documentMagic(file.buffer);
+  if (!kind) throw new AppError(400, 'verification.document');
+  const dir = path.join(PRIVATE_ROOT, 'verifications');
+  await fs.mkdir(dir, { recursive: true });
+  const filename = crypto.randomBytes(16).toString('hex') + kind.ext;
+  await fs.writeFile(path.join(dir, filename), file.buffer);
+  return { filename, contentType: kind.type };
+}
+
+function verificationFilePath(filename) {
+  if (!filename || typeof filename !== 'string') return null;
+  return path.join(PRIVATE_ROOT, 'verifications', path.basename(filename));
+}
+
 module.exports = {
-  avatarUpload, productUpload, processImage, saveAvatar, saveProductImages, deleteUpload, magicType,
-  AVATAR_MAX_BYTES, IMAGE_MAX_BYTES, UPLOADS_ROOT
+  avatarUpload, productUpload, processImage, saveAvatar, saveProductImages, deleteUpload, magicType, saveProcessed,
+  documentUpload, saveVerificationDocument, verificationFilePath, documentMagic,
+  AVATAR_MAX_BYTES, IMAGE_MAX_BYTES, DOCUMENT_MAX_BYTES, UPLOADS_ROOT, PRIVATE_ROOT
 };

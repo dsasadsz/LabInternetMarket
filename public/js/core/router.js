@@ -38,7 +38,7 @@ function navigate(path) {
   }
 }
 
-function createRouter({ container, routes, beforeEach, onGuardError, onNotFound, onError, onFirstRender }) {
+function createRouter({ container, routes, beforeEach, onGuardError, onNotFound, onError, onFirstRender, onAfterRender }) {
   let current = null;
   let firstDone = false;
 
@@ -84,6 +84,7 @@ function createRouter({ container, routes, beforeEach, onGuardError, onNotFound,
       current = ctx;
       await found.route.mount(container, ctx);
       focusHeading();
+      onAfterRender?.(ctx);
     } catch (e) {
       current = found ? { path, params: found.params, query, route: found.route } : null;
       onError?.(e, { path, query });

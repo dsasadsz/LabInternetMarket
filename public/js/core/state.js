@@ -14,6 +14,8 @@ const state = {
   user: readUser(),
   profile: null,
   cartCount: 0,
+  compare: [],
+  favorites: [],
   supportUnread: 0,
   products: [],
   orders: [],

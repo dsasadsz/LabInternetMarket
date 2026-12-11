@@ -22,6 +22,11 @@ function clearUserCache(id) {
   else claimsCache.delete(id);
 }
 
+// ЛР 9, пункт 3: Authentication middleware. Порядок действий:
+//   1. берет токен из заголовка Authorization: Bearer <token>; нет заголовка или токена -> 401
+//   2. jwt.verify проверяет подпись и срок действия; подделанный или просроченный токен -> 401
+//   3. кладет данные пользователя в req.user (роль и блокировка берутся из базы, а не только из токена,
+//      поэтому смена роли или блокировка действует сразу, а не после истечения токена)
 // Проверяет JWT, затем подставляет актуальные роль и блокировку из базы; заблокированным отвечает 403
 const auth = async (req, res, next) => {
   try {
@@ -33,11 +38,13 @@ const auth = async (req, res, next) => {
     } catch (e) {
       throw new AppError(401, 'auth.token');
     }
+    // Короткий pending-токен второго шага 2FA не открывает обычные маршруты
+    if (claims.pending2fa) throw new AppError(401, 'auth.token');
 
     let cached = claimsCache.get(claims.id);
     if (!cached || Date.now() - cached.at >= CLAIMS_TTL_MS) {
       const user = await User.findByPk(claims.id, {
-        attributes: ['id', 'name', 'email', 'role', 'avatarUrl', 'provider', 'showPurchases', 'isBlocked', 'lastSeenAt']
+        attributes: ['id', 'name', 'email', 'role', 'avatarUrl', 'provider', 'showPurchases', 'isBlocked', 'sellerVerified', 'lastSeenAt']
       });
       if (!user) throw new AppError(401, 'auth.token');
       cached = { at: Date.now(), user: user.toJSON() };
@@ -59,6 +66,8 @@ const auth = async (req, res, next) => {
   }
 };
 
+// ЛР 9, пункт 4: Authorization middleware. Работает после auth и сверяет req.user.role со списком разрешенных ролей.
+// Пример: authorize('admin') пропускает администратора, а customer получает 403 Forbidden.
 // Пропускает только пользователей с указанными ролями, иначе 403
 const authorize = (...roles) => (req, res, next) => {
   if (!roles.includes(req.user.role)) throw new AppError(403, 'auth.forbidden');
@@ -68,13 +77,14 @@ const authorize = (...roles) => (req, res, next) => {
 // Маршрут только для администратора
 const adminOnly = [auth, authorize('admin')];
 
-// Создает ограничитель частоты запросов; при превышении отдает бизнес-ошибку 429. В тестовом режиме не применяется, чтобы test:api не упирался в лимит
-const createLimiter = ({ windowMs, max }) => rateLimit({
+// Создает ограничитель частоты запросов; при превышении отдает бизнес-ошибку 429. В тестовом режиме не применяется, чтобы test:api не упирался в лимит.
+// skipMethods позволяет не считать безопасные чтения: обычный просмотр страниц не должен исчерпывать лимит и ломать корзину ошибкой 429.
+const createLimiter = ({ windowMs, max, skipMethods = [] }) => rateLimit({
   windowMs,
   max,
   standardHeaders: true,
   legacyHeaders: false,
-  skip: () => process.env.NODE_ENV === 'test',
+  skip: (req) => process.env.NODE_ENV === 'test' || skipMethods.includes(req.method),
   handler: (req, res, next) => next(new AppError(429, 'http.429'))
 });
 

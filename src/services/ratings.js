@@ -1,4 +1,5 @@
 const { sequelize } = require('../db/sequelize');
+const Product = require('../models/product');
 
 // Средний рейтинг и число отзывов по товарам одним запросом; отсутствующие товары получают нули у вызывающего кода
 async function productRatings(productIds) {
@@ -36,4 +37,17 @@ async function sellerRating(sellerIds) {
   return map;
 }
 
-module.exports = { productRatings, sellerRating };
+// Пересчитывает денормализованный рейтинг одного товара из отзывов и пишет обратно в Mongo
+async function recomputeProductRating(productId) {
+  const [rows] = await sequelize.query(
+    'SELECT AVG(rating) AS ratingAvg, COUNT(*) AS ratingCount FROM reviews WHERE productId = ?',
+    { replacements: [String(productId)] }
+  );
+  const row = rows[0] || {};
+  const ratingAvg = row.ratingAvg === null || row.ratingAvg === undefined ? null : Number(row.ratingAvg);
+  const ratingCount = Number(row.ratingCount || 0);
+  await Product.updateOne({ _id: productId }, { $set: { ratingAvg, ratingCount } });
+  return { ratingAvg, ratingCount };
+}
+
+module.exports = { productRatings, sellerRating, recomputeProductRating };
